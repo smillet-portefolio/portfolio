@@ -474,25 +474,9 @@
         <div style="font-size:11px;color:var(--text2);margin-top:3px" id="db_journ_date">Aujourd'hui (hors dépôts)</div>
       </div>
       <div class="card" style="padding:18px 16px">
-        <div class="kpi-label">Volatilité annualisée</div>
-        <div id="db_vol" class="kpi-value" style="font-size:22px">—</div>
-        <div id="db_vol_sub" style="font-size:11px;color:var(--text2);margin-top:4px">Écart-type des rendements</div>
-        <div id="db_vol_bench" style="font-size:11px;color:var(--text2);margin-top:2px"></div>
-        <div id="db_vol_excr" style="font-size:11px;color:var(--text2);margin-top:2px"></div>
-      </div>
-      <div class="card" style="padding:18px 16px">
-        <div class="kpi-label">Max drawdown</div>
-        <div id="db_mdd" class="kpi-value" style="font-size:22px">—</div>
-        <div style="font-size:11px;color:var(--text2);margin-top:4px">Pire baisse pic → creux</div>
-        <div id="db_mdd_bench" style="font-size:11px;color:var(--text2);margin-top:2px"></div>
-        <div id="db_mdd_excr" style="font-size:11px;color:var(--text2);margin-top:2px"></div>
-      </div>
-      <div class="card" style="padding:18px 16px">
-        <div class="kpi-label">Ratio de Sharpe</div>
-        <div id="db_sharpe" class="kpi-value" style="font-size:22px">—</div>
-        <div style="font-size:11px;color:var(--text2);margin-top:4px">Rendement / risque (taux sans risque ≈ 0)</div>
-        <div id="db_sharpe_bench" style="font-size:11px;color:var(--text2);margin-top:2px"></div>
-        <div id="db_sharpe_excr" style="font-size:11px;color:var(--text2);margin-top:2px"></div>
+        <div class="kpi-label">Performance annuelle moyenne</div>
+        <div id="db_avgann" class="kpi-value" style="font-size:22px">—</div>
+        <div id="db_avgann_sub" style="font-size:11px;color:var(--text2);margin-top:4px">XIRR money-weighted</div>
       </div>
     </div>
 
@@ -2490,8 +2474,30 @@ function renderDashboard() {
     calc(today.slice(0,7) + '-01',    'db_kpi_mtd',   'db_mtd_val');
   })();
 
-  // ── Risque / variabilité : volatilité annualisée, max drawdown, ratio de Sharpe ──
+  // ── Performance annuelle moyenne (XIRR money-weighted, comme les onglets Conseq) ──
+  // Flux = valeur au 1er jour de l'historique Évolution, puis chaque dépôt / retrait (variation de l'investi),
+  // valeur finale = valeur actuelle totale. Annualisé depuis le début de l'historique.
   (function(){
+    const el=document.getElementById('db_avgann'), sub=document.getElementById('db_avgann_sub'); if(!el) return;
+    const rows=((typeof getEvoRows==='function' ? getEvoRows() : (typeof EVO_HISTORY!=='undefined'?EVO_HISTORY:[]))||[])
+      .filter(r=>r && r.date && r.date<=today && typeof r.act_total==='number' && r.act_total>0 && typeof r.inv_total==='number')
+      .slice().sort((a,b)=>a.date.localeCompare(b.date));
+    if(rows.length<2 || typeof _xirrAnnual!=='function'){ el.textContent='—'; return; }
+    const D=s=>new Date(s+'T00:00:00');
+    const cfs=[{t:D(rows[0].date), a:-rows[0].act_total}];
+    for(let i=1;i<rows.length;i++){ const f=rows[i].inv_total-rows[i-1].inv_total; if(Math.abs(f)>0.5) cfs.push({t:D(rows[i].date), a:-f}); }
+    const fLast=totalInvested-rows[rows.length-1].inv_total; if(Math.abs(fLast)>0.5) cfs.push({t:D(today), a:-fLast});
+    cfs.push({t:D(today), a:totalValue});
+    const r=_xirrAnnual(cfs);
+    if(r==null || !isFinite(r)){ el.textContent='—'; el.style.color='var(--text2)'; return; }
+    const pct=r*100; el.textContent=(pct>=0?'+':'')+pct.toFixed(1).replace('.',',')+'%'; el.style.color=colPnl(pct);
+    const fd=s=>s.split('-').reverse().join('/');
+    if(sub) sub.textContent='XIRR money-weighted · depuis le '+fd(rows[0].date);
+  })();
+
+  // ── Risque / variabilité : volatilité annualisée, max drawdown, ratio de Sharpe (cartes retirées du Dashboard) ──
+  (function(){
+    if(!document.getElementById('db_vol')) return;
     const setR = (id,v,c)=>{ const el=document.getElementById(id); if(el){ el.textContent=v; if(c) el.style.color=c; } };
     const rows = ((typeof getEvoRows==='function' ? getEvoRows() : (typeof EVO_HISTORY!=='undefined'?EVO_HISTORY:[]))||[])
       .filter(r=>r && r.date && typeof r.act_total==='number' && r.act_total>0)
