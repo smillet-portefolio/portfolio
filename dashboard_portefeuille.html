@@ -8750,11 +8750,11 @@ function jtFundDetail(){
   var BTN='background:var(--blue);color:#fff;border:none;border-radius:8px;padding:9px 16px;font-size:13px;font-weight:600;cursor:pointer';
   var BTN2='background:var(--bg3);color:var(--text);border:1px solid var(--border2);border-radius:8px;padding:9px 14px;font-size:13px;font-weight:600;cursor:pointer';
   sec.innerHTML=
-    '<h2 style="font-size:18px;font-weight:700;margin:0 0 4px">🏦 Retraite Jito Conseq</h2><p style="font-size:12px;color:var(--text2);margin:0 0 4px">Ancien contrat NN Penzijní připojištění (terminé le 31/10/2026, transféré vers Conseq le 20/11/2026) + nouveau contrat Conseq</p>'+
+    '<h2 style="font-size:18px;font-weight:700;margin:0 0 4px">🏦 Retraite Jito Conseq</h2><p style="font-size:12px;color:var(--text2);margin:0 0 4px">Ancien contrat NN Penzijní připojištění (terminé le 31/10/2026, transféré vers Conseq le 20/11/2026) + contrat Conseq</p>'+
     '<p class="section-desc" style="margin-bottom:16px">Contrat 0053635715 (ING Penzijní fond → NN Penzijní společnost), effet 1.2.2004 — montants en CZK. Fonds transformé : compte en CZK sans parts, valorisation créditée chaque 1er janvier. Contributions participant, employeur et allocations de l\'État.</p>'+
-    '<div class="sub-tabs" style="margin-bottom:16px"><button class="sub-tab active" data-v="main" onclick="jtSwitchView(\'main\')">Vue d\'ensemble</button><button class="sub-tab" data-v="evo" onclick="jtSwitchView(\'evo\')">Évolution</button><button class="sub-tab" data-v="hist" onclick="jtSwitchView(\'hist\')">Historique des versements</button><button class="sub-tab" data-v="stmt" onclick="jtSwitchView(\'stmt\')">Relevés annuels</button><button class="sub-tab" data-v="src" onclick="jtSwitchView(\'src\')">Détail par source</button><button class="sub-tab" data-v="csq" onclick="jtSwitchView(\'csq\')" style="border-color:#4caf82">🟢 Conseq (nouveau contrat)</button></div>'+
+    '<div class="sub-tabs" style="margin-bottom:16px"><button class="sub-tab active" data-v="main" onclick="jtSwitchView(\'main\')">Vue d\'ensemble</button><button class="sub-tab" data-v="evo" onclick="jtSwitchView(\'evo\')">Évolution</button><button class="sub-tab" data-v="hist" onclick="jtSwitchView(\'hist\')">Historique des versements</button><button class="sub-tab" data-v="csq" onclick="jtSwitchView(\'csq\')" style="border-color:#4caf82">🟢 Conseq</button><button class="sub-tab" data-v="stmt" onclick="jtSwitchView(\'stmt\')">Relevés annuels (NN clôturé)</button><button class="sub-tab" data-v="src" onclick="jtSwitchView(\'src\')">Détail par source (NN clôturé)</button></div>'+
     '<div id="jt_view_csq" style="display:none">'+
-      '<p style="font-size:12px;color:var(--text2);margin:0 0 12px">Nouveau contrat Conseq de Jito (doplňkové penzijní spoření). Versé = versements assignés à « Conseq » dans l\'Historique des versements. Valeur = parts × valeur de part du jour (mise à jour automatique Conseq) + versements pas encore convertis en parts. <strong>Transfert NN → Conseq effectué le 20/11/2026</strong> (459 737,80 CZK : contributions + rendements NN) — le contrat NN est soldé ; le montant transféré apparaît « en attente d\'investissement » jusqu\'à l\'achat des parts par Conseq.</p>'+
+      '<p style="font-size:12px;color:var(--text2);margin:0 0 12px">Contrat Conseq de Jito (doplňkové penzijní spoření). Versé = versements assignés à « Conseq » dans l\'Historique des versements. Valeur = parts × valeur de part du jour (mise à jour automatique Conseq) + versements pas encore convertis en parts. <strong>Transfert NN → Conseq effectué le 20/11/2026</strong> (459 737,80 CZK : contributions + rendements NN) — le contrat NN est soldé ; le montant transféré apparaît « en attente d\'investissement » jusqu\'à l\'achat des parts par Conseq.</p>'+
       '<div id="jtc_kpis" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:18px"></div>'+
       '<div class="card" style="padding:18px;margin-bottom:22px"><p style="'+TP+'">Situation par fonds</p>'+
         '<div style="overflow-x:auto"><table style="width:100%"><thead><tr><th>Fonds</th><th style="text-align:right">Nb de parts</th><th style="text-align:right">Valeur de part</th><th style="text-align:right">Prix de revient / part</th><th style="text-align:right">Investi</th><th style="text-align:right">Valeur actuelle</th><th style="text-align:right">Plus-value</th><th style="text-align:right">Perf.</th></tr></thead><tbody id="jtc_funds"></tbody></table></div></div>'+
@@ -8825,7 +8825,7 @@ function jtFundDetail(){
   var typeSel=function(id){ return '<select id="'+id+'" '+inp+'>'+['PU','PZ','SP','PO','ZH','ZH_SP'].map(function(k){return '<option value="'+k+'">'+JT_LABELS[k]+'</option>';}).join('')+'</select>'; };
   var foot=function(cancel,ok,okLabel){ return '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button onclick="'+cancel+'" style="background:var(--bg3);border:1px solid var(--border2);border-radius:8px;padding:8px 14px;cursor:pointer">Annuler</button><button onclick="'+ok+'" style="background:var(--blue);color:#fff;border:none;border-radius:8px;padding:8px 16px;cursor:pointer;font-weight:600">'+(okLabel||'Enregistrer')+'</button></div>'; };
   mk('jtModal',420,'<h3 id="jtf_title" style="margin:0 0 14px;font-size:16px">Nouveau versement</h3><input type="hidden" id="jtf_id">'+
-    '<div style="margin-bottom:10px">'+lab('Contrat')+'<select id="jtf_ctr" '+inp+'><option value="NN">NN — penzijní připojištění (ancien)</option><option value="CSQ">Conseq — nouveau contrat</option></select></div>'+
+    '<div style="margin-bottom:10px">'+lab('Contrat')+'<select id="jtf_ctr" '+inp+'><option value="NN">NN — penzijní připojištění (ancien)</option><option value="CSQ">Conseq</option></select></div>'+
     '<div style="margin-bottom:10px">'+lab('Type')+typeSel('jtf_type')+'</div>'+
     '<div style="margin-bottom:10px">'+lab('Date')+'<input id="jtf_date" type="date" '+inp+'></div>'+
     '<div style="margin-bottom:4px">'+lab('Montant (CZK)')+'<input id="jtf_amount" type="number" step="0.01" oninput="jtPreview()" '+inp+'><div id="jtf_prev" style="font-size:11px;color:var(--text2);margin-top:5px"></div></div>'+
@@ -8959,7 +8959,12 @@ function jtSrcYear(y){ _jtSrcY=y; renderJtSrc(); }
 function jtSrcSort(c){ if(_jtSrcSort.col===c) _jtSrcSort.dir*=-1; else _jtSrcSort={col:c,dir:(c==='date'||c==='amt'||c==='cum'||c==='bal')?-1:1}; renderJtSrc(); }
 function renderJtSrc(){
   var cards=document.getElementById('jt_src_cards'); if(!cards) return;
-  var mv=jtAllMoves(), t=jtTotals(), bal=t.bal||0;
+  // Contrat NN clôturé : mouvements NN uniquement, hors transfert vers Conseq (situation à la clôture du 31/10/2026)
+  var mv=jtAllMoves().filter(function(m){ return m.ctr!=='CSQ' && m.src!=='transfer'; });
+  var t={PU:0,PZ:0,PO:0,SP:0,ZH:0,ZH_SP:0,bal:0,inv:0};
+  mv.forEach(function(m){ t[m.type]=(t[m.type]||0)+m.amt; t.bal+=m.amt; if(jtIsInvest(m.type)) t.inv+=m.amt; });
+  t.bal=Math.round(t.bal*100)/100; t.gain=Math.round((t.ZH+t.ZH_SP)*100)/100;
+  var bal=t.bal||0;
   var col=function(k){return JT_COL[k]||'#888';};
   // Solde courant + cumul par source (ordre chronologique)
   var run=0, cumS={}; mv.forEach(function(m){ run+=m.amt; cumS[m.type]=(cumS[m.type]||0)+m.amt; m._bal=Math.round(run*100)/100; m._cum=Math.round(cumS[m.type]*100)/100; });
@@ -8985,7 +8990,7 @@ function renderJtSrc(){
     useK.forEach(function(k){ tot[k]=(tot[k]||0)+(s[k]||0); });
     return '<tr><td><strong>'+r.year+'</strong>'+(r.rec?' <span style="font-size:9px;color:var(--text2)">(reconstitué)</span>':'')+'</td>'
       +useK.map(function(k){ var v=s[k]||0; return '<td class="mono" style="text-align:right;'+(v?'':'color:var(--text3)')+'">'+(v?jtFmt(v):'—')+'</td>'; }).join('')
-      +'<td class="mono" style="text-align:right;font-weight:600">'+jtFmt(r.invested)+'</td>'
+      +'<td class="mono" style="text-align:right;font-weight:600">'+jtFmt((s.PU||0)+(s.PZ||0)+(s.PO||0)+(s.SP||0))+'</td>'
       +'<td class="mono" style="text-align:right">'+(r.rate!=null?(r.rate.toFixed(2).replace('.',',')+' %'):'—')+'</td>'
       +'<td class="mono" style="text-align:right;font-weight:600">'+jtFmt(r.valueEnd)+'</td></tr>';
   }).join('')
