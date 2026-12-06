@@ -8752,15 +8752,11 @@ function jtFundDetail(){
   sec.innerHTML=
     '<h2 style="font-size:18px;font-weight:700;margin:0 0 4px">🏦 Retraite Jito Conseq</h2><p style="font-size:12px;color:var(--text2);margin:0 0 4px">Ancien contrat NN Penzijní připojištění (terminé le 31/10/2026, transféré vers Conseq le 20/11/2026) + contrat Conseq</p>'+
     '<p class="section-desc" style="margin-bottom:16px">Contrat 0053635715 (ING Penzijní fond → NN Penzijní společnost), effet 1.2.2004 — montants en CZK. Fonds transformé : compte en CZK sans parts, valorisation créditée chaque 1er janvier. Contributions participant, employeur et allocations de l\'État.</p>'+
-    '<div class="sub-tabs" style="margin-bottom:16px"><button class="sub-tab active" data-v="main" onclick="jtSwitchView(\'main\')">Vue d\'ensemble</button><button class="sub-tab" data-v="evo" onclick="jtSwitchView(\'evo\')">Évolution</button><button class="sub-tab" data-v="hist" onclick="jtSwitchView(\'hist\')">Historique des versements</button><button class="sub-tab" data-v="csq" onclick="jtSwitchView(\'csq\')" style="border-color:#4caf82">🟢 Conseq</button><button class="sub-tab" data-v="stmt" onclick="jtSwitchView(\'stmt\')">Relevés annuels (NN clôturé)</button><button class="sub-tab" data-v="src" onclick="jtSwitchView(\'src\')">Détail par source (NN clôturé)</button></div>'+
+    '<div class="sub-tabs" style="margin-bottom:16px"><button class="sub-tab active" data-v="main" onclick="jtSwitchView(\'main\')">Vue d\'ensemble</button><button class="sub-tab" data-v="evo" onclick="jtSwitchView(\'evo\')">Évolution</button><button class="sub-tab" data-v="hist" onclick="jtSwitchView(\'hist\')">Historique des versements</button><button class="sub-tab" data-v="csq" onclick="jtSwitchView(\'csq\')">Détail par fond</button><button class="sub-tab" data-v="stmt" onclick="jtSwitchView(\'stmt\')">Relevés annuels (NN clôturé)</button><button class="sub-tab" data-v="src" onclick="jtSwitchView(\'src\')">Détail par source (NN clôturé)</button></div>'+
     '<div id="jt_view_csq" style="display:none">'+
-      '<p style="font-size:12px;color:var(--text2);margin:0 0 12px">Contrat Conseq de Jito (doplňkové penzijní spoření). Versé = versements assignés à « Conseq » dans l\'Historique des versements. Valeur = parts × valeur de part du jour (mise à jour automatique Conseq) + versements pas encore convertis en parts. <strong>Transfert NN → Conseq effectué le 20/11/2026</strong> (459 737,80 CZK : contributions + rendements NN) — le contrat NN est soldé ; le montant transféré apparaît « en attente d\'investissement » jusqu\'à l\'achat des parts par Conseq.</p>'+
-      '<div id="jtc_kpis" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:18px"></div>'+
-      '<div class="card" style="padding:18px;margin-bottom:22px"><p style="'+TP+'">Situation par fonds</p>'+
-        '<div style="overflow-x:auto"><table style="width:100%"><thead><tr><th>Fonds</th><th style="text-align:right">Nb de parts</th><th style="text-align:right">Valeur de part</th><th style="text-align:right">Prix de revient / part</th><th style="text-align:right">Investi</th><th style="text-align:right">Valeur actuelle</th><th style="text-align:right">Plus-value</th><th style="text-align:right">Perf.</th></tr></thead><tbody id="jtc_funds"></tbody></table></div></div>'+
-      '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px"><h3 style="font-size:14px;font-weight:700;margin:0">Détail par fond — achats de parts</h3><button onclick="jtcOpen()" style="'+BTN+'">+ Nouvel achat de parts</button></div>'+
-      '<div id="jtc_filters" style="display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap"></div>'+
-      '<div class="csq-scroll1"><table style="width:100%"><thead><tr><th>Date</th><th>Fonds</th><th style="text-align:right">Montant (CZK)</th><th style="text-align:right">Parts</th><th style="text-align:right">Valeur de part</th><th style="text-align:right">Valeur actuelle</th><th style="text-align:right">Plus-value</th><th style="text-align:center">Actions</th></tr></thead><tbody id="jtc_buys"></tbody></table></div>'+
+      '<div style="margin-bottom:12px"><button onclick="jtcOpen()" style="background:var(--blue);color:#fff;border:none;border-radius:8px;padding:9px 16px;font-size:13px;font-weight:600;cursor:pointer">+ Nouvel investissement</button></div>'+
+      '<div id="jtc_filters" style="display:flex;gap:6px;margin-bottom:12px;flex-wrap:wrap"></div>'+
+      '<div class="csq-scroll2"><table id="jtc_tbl"><thead id="jtc_head"></thead><tbody id="jtc_body"></tbody></table></div>'+
     '</div>'+
     '<div id="jt_view_src" style="display:none">'+
       '<div id="jt_src_cards" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:18px"></div>'+
@@ -8877,39 +8873,99 @@ function jtCsqSummary(){
   return { paid:paid, bought:bought, pending:pending, nonInv:nonInv, valFunds:valF, val:valF+nonInv, byF:byF };
 }
 function jtcFilter(f){ _jtcF=f; renderJtCsq(); }
+var _jtcSort={col:'date',dir:-1};
+function jtcSort(c){ if(_jtcSort.col===c)_jtcSort.dir*=-1; else {_jtcSort.col=c;_jtcSort.dir=-1;} renderJtCsq(); }
+// Détail par fond — même présentation que « Détail par fond » de Retraite Seb Conseq (une ligne par date, parts / v. part / montant par fonds)
 function renderJtCsq(){
-  var k=document.getElementById('jtc_kpis'); if(!k) return;
-  var S=jtCsqSummary(), gain=S.val-S.paid, pf=S.paid>0?gain/S.paid*100:null, col=function(n){return n>=0?'#4caf82':'#e06c6c';};
-  var card=function(l,v,s,c){ return '<div style="background:var(--bg2);border-radius:8px;padding:14px 16px;border:1px solid var(--border2)"><div style="font-size:10px;text-transform:uppercase;letter-spacing:.5px;color:var(--text2)">'+l+'</div><div style="font-size:20px;font-weight:700;margin-top:4px;color:'+(c||'var(--text)')+'">'+v+'</div><div style="font-size:11px;color:var(--text2);margin-top:2px">'+s+'</div></div>'; };
-  k.innerHTML=card('Valeur actuelle',jtFmt(S.val)+' CZK','≈ '+jtFmt(jtEur(S.val))+' €'+(S.nonInv>0?' · dont '+jtFmt(S.nonInv)+' CZK en attente d\'investissement':''))
-    +card('Versé',jtFmt(S.paid)+' CZK','versements « Conseq » de l\'historique')
-    +card('Plus-value',(gain>=0?'+':'')+jtFmt(gain)+' CZK','≈ '+jtFmt(jtEur(gain))+' €',col(gain))
-    +card('Performance',pf==null?'—':((pf>=0?'+':'')+pf.toFixed(1).replace('.',',')+' %'),'sur le versé',pf==null?'var(--text2)':col(pf));
-  // Situation par fonds
-  var fb=document.getElementById('jtc_funds'), keys=Object.keys(S.byF);
-  fb.innerHTML=(keys.length?keys.map(function(c){ var f=S.byF[c], g=f.val-f.amount, p=f.amount?g/f.amount*100:null;
-      return '<tr><td><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:'+(JTC_COL[c]||'#888')+';margin-right:7px"></span><strong>'+(JTC_FUNDS[c]||c)+'</strong></td>'
-        +'<td class="mono" style="text-align:right">'+f.units.toLocaleString('fr',{maximumFractionDigits:4})+'</td>'
-        +'<td class="mono" style="text-align:right">'+(f.nav!=null?f.nav.toLocaleString('fr',{minimumFractionDigits:4,maximumFractionDigits:4}):'—')+(jtcNav(c)?'':' <span style="font-size:9px;color:var(--text2)">(dernier achat)</span>')+'</td>'
-        +'<td class="mono" style="text-align:right;color:var(--text2)">'+(f.units?(f.amount/f.units).toLocaleString('fr',{minimumFractionDigits:4,maximumFractionDigits:4}):'—')+'</td>'
-        +'<td class="mono" style="text-align:right">'+jtFmt(f.amount)+'</td><td class="mono" style="text-align:right;font-weight:600">'+jtFmt(f.val)+'</td>'
-        +'<td class="mono" style="text-align:right;color:'+col(g)+'">'+(g>=0?'+':'')+jtFmt(g)+'</td><td class="mono" style="text-align:right;color:'+(p==null?'var(--text2)':col(p))+'">'+(p==null?'—':(p>=0?'+':'')+p.toFixed(1).replace('.',',')+' %')+'</td></tr>'; }).join('')
-      : '<tr><td colspan="8" style="color:var(--text2);padding:12px">Aucun achat de parts saisi pour l\'instant.</td></tr>')
-    +(S.nonInv>0?'<tr><td style="color:var(--text2)">⏳ Versements en attente d\'investissement</td><td></td><td></td><td></td><td class="mono" style="text-align:right">'+jtFmt(S.nonInv)+'</td><td class="mono" style="text-align:right">'+jtFmt(S.nonInv)+'</td><td></td><td></td></tr>':'')
-    +'<tr style="font-weight:700;border-top:2px solid var(--border2);background:var(--bg3)"><td>Total</td><td></td><td></td><td></td><td class="mono" style="text-align:right">'+jtFmt(S.bought+S.nonInv)+'</td><td class="mono" style="text-align:right">'+jtFmt(S.val)+'</td><td class="mono" style="text-align:right;color:'+col(gain)+'">'+(gain>=0?'+':'')+jtFmt(gain)+'</td><td class="mono" style="text-align:right;color:'+(pf==null?'var(--text2)':col(pf))+'">'+(pf==null?'—':(pf>=0?'+':'')+pf.toFixed(1).replace('.',',')+' %')+'</td></tr>';
-  // Filtres + liste des achats
-  var buys=jtcState().buys.slice().sort(function(a,b){return b.date.localeCompare(a.date);});
-  var used=Object.keys(JTC_FUNDS).filter(function(c){return buys.some(function(b){return b.fund===c;});});
-  var pill=function(lab,on,oc,c){ return '<button onclick="'+oc+'" style="padding:4px 11px;border-radius:12px;font-size:11px;cursor:pointer;font-weight:600;border:1px solid '+(on?(c||'var(--blue)'):'var(--border2)')+';background:'+(on?(c||'var(--blue)'):'var(--bg3)')+';color:'+(on?'#fff':'var(--text2)')+'">'+lab+'</button>'; };
-  document.getElementById('jtc_filters').innerHTML=pill('Tous les fonds',_jtcF==='all',"jtcFilter('all')")+used.map(function(c){return pill(JTC_FUNDS[c],_jtcF===c,"jtcFilter('"+c+"')",JTC_COL[c]);}).join('');
-  var rows=buys.filter(function(b){return _jtcF==='all'||b.fund===_jtcF;});
-  document.getElementById('jtc_buys').innerHTML=rows.length?rows.map(function(b){ var nv=jtcNav(b.fund)||+b.nav, v=(+b.units||0)*nv, g=v-(+b.amount||0), c=JTC_COL[b.fund]||'#888';
-      return '<tr><td class="mono">'+b.date+'</td><td><span style="padding:2px 8px;border-radius:4px;font-size:11px;font-weight:600;background:'+c+'22;color:'+c+'">'+(JTC_FUNDS[b.fund]||b.fund)+'</span></td>'
-        +'<td class="mono" style="text-align:right">'+jtFmt2(+b.amount)+'</td><td class="mono" style="text-align:right">'+(+b.units).toLocaleString('fr',{maximumFractionDigits:4})+'</td>'
-        +'<td class="mono" style="text-align:right">'+(+b.nav).toLocaleString('fr',{minimumFractionDigits:4,maximumFractionDigits:4})+'</td>'
-        +'<td class="mono" style="text-align:right">'+jtFmt(v)+'</td><td class="mono" style="text-align:right;color:'+col(g)+'">'+(g>=0?'+':'')+jtFmt(g)+'</td>'
-        +'<td style="text-align:center;white-space:nowrap"><button onclick="jtcOpen(\''+b.id+'\')" title="Modifier" style="border:1px solid var(--border2);background:var(--bg2);border-radius:5px;cursor:pointer;font-size:12px;padding:2px 7px;margin-right:4px">✏️</button><button onclick="jtcDel(\''+b.id+'\')" title="Supprimer" style="border:1px solid var(--border2);background:var(--bg2);border-radius:5px;cursor:pointer;font-size:12px;padding:2px 7px;color:#e06c6c">🗑</button></td></tr>'; }).join('')
-    : '<tr><td colspan="8" style="color:var(--text2);padding:12px">Aucun achat — utilise « + Nouvel achat de parts » quand Conseq a investi un versement (date, fonds, montant, nombre de parts).</td></tr>';
+  var head=document.getElementById('jtc_head'), body=document.getElementById('jtc_body'); if(!body) return;
+  var FN={GLAK:'#5a8dee',BOND35:'#c9b24a',DL:'#4caf82',RAF:'#f0956e'};
+  var FDESC={GLAK:'Actions monde',BOND35:'Target Bond 2035',DL:'Obligations',RAF:'Immobilier'};
+  var buys=jtcState().buys;
+  var present={}; buys.forEach(function(b){present[b.fund]=1;});
+  var funds=['GLAK','BOND35','DL','RAF'].filter(function(f){return present[f];});
+  var byDate={};
+  buys.forEach(function(b){
+    if(_jtcF!=='all' && String(b.date).slice(0,4)!==_jtcF) return;
+    if(!byDate[b.date]) byDate[b.date]={};
+    var d=byDate[b.date]; if(!d[b.fund]) d[b.fund]={u:0,a:0};
+    d[b.fund].u+=(+b.units||0); d[b.fund].a+=(+b.amount||0);
+  });
+  var dates=Object.keys(byDate), st=_jtcSort;
+  var tot=function(dt){var s=0,d=byDate[dt];for(var k in d)s+=d[k].a;return s;};
+  dates.sort(function(a,b){
+    if(st.col==='date') return st.dir*a.localeCompare(b);
+    var x,y;
+    if(st.col==='total'){ x=tot(a); y=tot(b); } else { x=(byDate[a][st.col]||{a:null}).a; y=(byDate[b][st.col]||{a:null}).a; }
+    if(x==null && y==null) return 0; if(x==null) return 1; if(y==null) return -1;
+    return st.dir*(x-y);
+  });
+  var Q=String.fromCharCode(39);
+  var arr=function(c){var on=st.col===c;return '<span style="font-size:9px;opacity:'+(on?'1':'.35')+'">'+(on?(st.dir<0?' ▼':' ▲'):' ⇅')+'</span>';};
+  var h1='<tr><th rowspan="2" onclick="jtcSort('+Q+'date'+Q+')" style="cursor:pointer;user-select:none;vertical-align:bottom;text-align:left">Date'+arr('date')+'</th>';
+  funds.forEach(function(f){ h1+='<th colspan="3" style="text-align:center;border-bottom:2px solid '+FN[f]+'"><span style="color:'+FN[f]+'">'+f+'</span> <span style="font-size:9px;color:var(--text2);font-weight:400">'+(FDESC[f]||'')+'</span></th>'; });
+  h1+='<th rowspan="2" onclick="jtcSort('+Q+'total'+Q+')" style="cursor:pointer;user-select:none;vertical-align:bottom;text-align:right">Valeur totale'+arr('total')+'</th><th rowspan="2" style="text-align:center;vertical-align:bottom">Actions</th></tr>';
+  var h2='<tr>';
+  funds.forEach(function(f){ h2+='<th style="text-align:right;font-size:10px;color:var(--text2);font-weight:500">Parts</th><th style="text-align:right;font-size:10px;color:var(--text2);font-weight:500">V. part</th><th onclick="jtcSort('+Q+f+Q+')" style="cursor:pointer;user-select:none;text-align:right;font-size:10px;color:var(--text2);font-weight:500">Montant'+arr(f)+'</th>'; });
+  h2+='</tr>';
+  head.innerHTML=h1+h2;
+  var nf0=function(x){return Math.round(x).toLocaleString('fr');};
+  var nf2=function(x){return x.toLocaleString('fr',{minimumFractionDigits:2,maximumFractionDigits:2});};
+  var nf4=function(x){return x.toLocaleString('fr',{minimumFractionDigits:4,maximumFractionDigits:4});};
+  var cU={},cA={},grand=0; funds.forEach(function(f){cU[f]=0;cA[f]=0;});
+  dates.forEach(function(dt){var d=byDate[dt];funds.forEach(function(f){if(d[f]){cU[f]+=d[f].u;cA[f]+=d[f].a;grand+=d[f].a;}});});
+  var totalRow='<tr class="csq-tot"><td>Total</td>'+funds.map(function(f){ var cl=Math.abs(cU[f])<1; return '<td class="mono" style="text-align:right">'+(cl?'0':nf2(cU[f]))+'</td><td class="mono" style="text-align:right">'+(cl?'—':nf4(cA[f]/cU[f]))+'</td><td class="mono" style="text-align:right">'+nf0(cA[f])+'</td>';}).join('')+'<td class="mono" style="text-align:right">'+nf0(grand)+'</td><td></td></tr>';
+  var dataHtml=dates.map(function(dt){
+    var d=byDate[dt],rt=0;
+    var cells=funds.map(function(f){
+      var x=d[f];
+      if(!x) return '<td class="mono" style="text-align:right;color:var(--text2)">—</td><td class="mono" style="text-align:right;color:var(--text2)">—</td><td class="mono" style="text-align:right;color:var(--text2)">—</td>';
+      var nav=x.u?x.a/x.u:0; rt+=x.a;
+      return '<td class="mono" style="text-align:right">'+nf2(x.u)+'</td><td class="mono" style="text-align:right">'+nf4(nav)+'</td><td class="mono" style="text-align:right;color:'+(x.a<0?'#e06c6c':'var(--text)')+'">'+nf0(x.a)+'</td>';
+    }).join('');
+    return '<tr><td class="mono" style="white-space:nowrap">'+dt+'</td>'+cells+'<td class="mono" style="text-align:right;font-weight:600">'+nf0(rt)+'</td>'+_csqActCell('jtcEditDate','jtcDelDate',dt)+'</tr>';
+  }).join('');
+  body.innerHTML=dates.length?totalRow+dataHtml:'<tr><td colspan="3" style="color:var(--text2);padding:12px">Aucun investissement — utilise « + Nouvel investissement ».</td></tr>';
+  var fel=document.getElementById('jtc_filters');
+  if(fel){
+    var years=Object.keys(buys.reduce(function(o,b){o[String(b.date).slice(0,4)]=1;return o;},{})).sort();
+    fel.innerHTML=['all'].concat(years).map(function(y){var on=_jtcF===y;var lab=y==='all'?'Toutes années':y;return '<button onclick="jtcFilter('+Q+y+Q+')" style="border:1px solid '+(on?'var(--blue)':'var(--border2)')+';background:'+(on?'var(--blue)':'var(--bg2)')+';color:'+(on?'#fff':'var(--text)')+';border-radius:7px;padding:5px 11px;font-size:12px;cursor:pointer">'+lab+'</button>';}).join('');
+  }
+}
+// Modifier / supprimer tous les achats d'une date (comme Seb)
+function jtcDelDate(date){
+  if(!confirm('Supprimer toutes les lignes du '+date+' (détail par fond) ?')) return;
+  jtcState().buys=jtcState().buys.filter(function(b){return b.date!==date;}); jtNotify();
+}
+function jtcEditDate(date){
+  var funds=['GLAK','BOND35','DL','RAF'], agg={}; funds.forEach(function(f){agg[f]={u:0,a:0};});
+  jtcState().buys.forEach(function(b){ if(b.date===date && agg[b.fund]){ agg[b.fund].u+=(+b.units||0); agg[b.fund].a+=(+b.amount||0); } });
+  var m=document.getElementById('jtcEditDetModal');
+  if(!m){ m=document.createElement('div'); m.id='jtcEditDetModal'; m.style.cssText='display:none;position:fixed;inset:0;background:rgba(0,0,0,0.4);z-index:1000;align-items:center;justify-content:center'; document.body.appendChild(m); }
+  var rows=funds.map(function(f){
+    var u=agg[f].u, nav=u?agg[f].a/u:0;
+    return '<div style="display:grid;grid-template-columns:64px 1fr 1fr;gap:8px;align-items:end;margin-bottom:6px">'
+      +'<div style="font-size:12px;font-weight:600;padding-bottom:7px">'+f+'</div>'
+      +'<div><label style="display:block;font-size:10px;color:var(--text2)">Nb parts</label><input id="jtced_u_'+f+'" type="number" step="0.0001" value="'+(u?Math.round(u*10000)/10000:'')+'" '+_csqInp+'></div>'
+      +'<div><label style="display:block;font-size:10px;color:var(--text2)">Valeur part</label><input id="jtced_n_'+f+'" type="number" step="0.0001" value="'+(nav?Math.round(nav*10000)/10000:'')+'" '+_csqInp+'></div></div>';
+  }).join('');
+  m.innerHTML='<div style="background:var(--bg);border-radius:12px;padding:22px;width:480px;max-width:94vw;border:1px solid var(--border2)">'
+    +'<h3 style="margin:0 0 14px;font-size:16px">Modifier le détail par fond — Jito</h3>'
+    +'<div style="margin-bottom:10px"><label style="display:block;font-size:11px;color:var(--text2);margin-bottom:3px">Date</label><input id="jtced_date" type="date" value="'+date+'" '+_csqInp+'></div>'
+    +rows
+    +'<p style="font-size:10px;color:var(--text2);margin:4px 0 12px">Montant = parts × valeur de part. Parts vide/0 = fonds retiré.</p>'
+    +'<div style="display:flex;gap:8px;justify-content:flex-end"><button onclick="document.getElementById(\'jtcEditDetModal\').style.display=\'none\'" style="background:var(--bg3);border:1px solid var(--border2);border-radius:8px;padding:8px 14px;cursor:pointer">Annuler</button>'
+    +'<button onclick="jtcEditDateSave(\''+date+'\')" style="background:var(--blue);color:#fff;border:none;border-radius:8px;padding:8px 16px;cursor:pointer;font-weight:600">Enregistrer</button></div></div>';
+  m.style.display='flex';
+}
+function jtcEditDateSave(origDate){
+  var nd=document.getElementById('jtced_date').value||origDate, st=jtcState();
+  st.buys=st.buys.filter(function(b){return b.date!==origDate;});
+  ['GLAK','BOND35','DL','RAF'].forEach(function(f,i){
+    var u=parseFloat(document.getElementById('jtced_u_'+f).value)||0, nav=parseFloat(document.getElementById('jtced_n_'+f).value)||0;
+    if(u!==0) st.buys.push({id:'c'+Date.now().toString(36)+i+Math.random().toString(36).slice(2,5), fund:f, date:nd, amount:Math.round(u*nav*100)/100, units:Math.round(u*10000)/10000, nav:Math.round(nav*10000)/10000});
+  });
+  document.getElementById('jtcEditDetModal').style.display='none';
+  jtNotify();
 }
 // Saisie / modification d'un achat de parts
 function jtcOpen(id){
