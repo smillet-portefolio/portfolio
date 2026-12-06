@@ -5932,7 +5932,9 @@ function gsApplyConseqNav(){
   CONSEQ_DATA.funds.forEach(function(f){
     var code = CSQ_NAME2CODE[f.name]; if (!code) return;
     var info = CURRENT_PRICES['CONSEQ_' + code];
-    if (info && info.price > 0) { f.nav = info.price; f.navDate = today; changed = true; }
+    // navDate = date de PUBLICATION de la valeur de part (pas la date du chargement) : le dernier point de
+    // l'onglet Évolution est ainsi daté du jour de la VL (ex. 01/12), et non d'aujourd'hui.
+    if (info && info.price > 0) { f.nav = info.price; f.navDate = info.date || today; changed = true; }
   });
   if (changed) {
     if (typeof csqRecalc === 'function') csqRecalc();
@@ -5963,6 +5965,7 @@ async function gsLoadPriceHistory() {
       // Conseq (Évolution / Performance fonds) : intégrer les nouvelles valeurs de part dès qu'elles sont chargées
       try { if (document.getElementById('csq_evo_tbody') && typeof renderCsqEvoTab === 'function') renderCsqEvoTab(); } catch(e){}
       try { if (typeof renderCsqPerfTab === 'function') renderCsqPerfTab(); } catch(e){}
+      try { var _jev = document.getElementById('jt_view_evo'); if (_jev && _jev.style.display !== 'none' && typeof renderJtEvoTab === 'function') renderJtEvoTab(); } catch(e){}
       const sec = document.getElementById('actetf');
       if (sec && sec.classList.contains('active') && typeof renderActEtf === 'function') renderActEtf();
     }
@@ -6248,6 +6251,9 @@ async function gsLoadPrices() {
       const curr = iCurrency >= 0 ? (r[iCurrency] || 'EUR').trim() : 'EUR';
       if (!t || FX_PAIRS.has(t.toUpperCase()) || isNaN(p) || p <= 0) return;
       priceMap[t] = { price: p, currency: curr };
+      // Date de publication indiquée dans le nom, ex. « Conseq globalni akciovy (1. 12. 2026) » -> 2026-12-01
+      const _dm = String(r[1] || '').match(/\((\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})\)/);
+      if (_dm) priceMap[t].date = _dm[3] + '-' + ('0' + _dm[2]).slice(-2) + '-' + ('0' + _dm[1]).slice(-2);
       // Variations en % (décimale virgule possible → remplacer par point)
       const v = {};
       VAR_KEYS.forEach(k => {
@@ -8802,11 +8808,14 @@ function jtFundDetail(){
     '<div id="jt_evo_kpis" style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:18px"></div>'+
     '<div id="jt_evo_filters" style="display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap">'+
       ['all|Tout','10a|10A','5a|5A','3a|3A','1a|1A','ytd|YTD'].map(function(s){var p=s.split('|');return '<button class="filter-btn jt-evo-btn'+(p[0]==='all'?' active':'')+'" data-r="'+p[0]+'" onclick="jtEvoSetRange(\''+p[0]+'\')">'+p[1]+'</button>';}).join('')+
+      '<span style="display:inline-block;width:1px;align-self:stretch;background:var(--border2);margin:2px 4px"></span>'+
+      '<button class="filter-btn jt-evo-gran active" data-g="week" onclick="jtEvoSetGran(\'week\')">Semaine</button><button class="filter-btn jt-evo-gran" data-g="month" onclick="jtEvoSetGran(\'month\')">Mois</button>'+
     '</div>'+
-    '<div class="card" style="padding:18px;margin-bottom:22px"><p id="jt_evo_title" style="'+TP+'">Évolution de la valeur — mensuelle (CZK)</p><div class="chart-wrap" style="height:340px"><canvas id="jt_evo_line"></canvas></div>'+
-      '<p style="font-size:11px;color:var(--text2);margin-top:8px">Solde reconstitué mois par mois à partir des mouvements du compte (relevés annuels 2004-2025 + saisies), comparé au montant cumulé versé (participant + employeur + État). La valorisation est créditée une fois par an, le 1er janvier.</p></div>'+
-    '<div class="card" style="padding:18px;margin-bottom:22px"><p style="'+TP+'">Valorisation créditée par année (CZK) et taux</p><div class="chart-wrap" style="height:220px"><canvas id="jt_evo_bar"></canvas></div></div>'+
-    '<div style="max-height:440px;overflow:auto"><table id="jt_evo_tbl"><thead><tr><th>Mois</th><th style="text-align:right">Versé cumulé</th><th style="text-align:right">Valeur</th><th style="text-align:right">Plus-value</th><th style="text-align:right">Perf.</th><th style="text-align:right">Mouvements du mois</th></tr></thead><tbody id="jt_evo_tbody"></tbody></table></div>'+
+    '<div class="card" style="padding:18px;margin-bottom:22px"><p id="jt_evo_title" style="'+TP+'">Évolution de la valeur — hebdomadaire (CZK)</p><div class="chart-wrap" style="height:340px"><canvas id="jt_evo_line"></canvas></div>'+
+      '<p id="jt_evo_note" style="font-size:11px;color:var(--text2);margin-top:8px"></p></div>'+
+    '<div class="card" style="padding:18px;margin-bottom:22px"><p id="jt_evo_dtitle" style="'+TP+'">Delta hebdomadaire (CZK) — hors dépôts</p><div class="chart-wrap" style="height:220px"><canvas id="jt_evo_delta"></canvas></div></div>'+
+    '<div class="card" style="padding:18px;margin-bottom:22px"><p style="'+TP+'">Valorisation créditée par année (CZK) et taux — contrat NN</p><div class="chart-wrap" style="height:220px"><canvas id="jt_evo_bar"></canvas></div></div>'+
+    '<div style="max-height:440px;overflow:auto"><table id="jt_evo_tbl"><thead><tr><th id="jt_evo_thlabel">Semaine</th><th style="text-align:right">Investi cumulé</th><th style="text-align:right">Valeur</th><th style="text-align:right">Plus-value</th><th style="text-align:right">Perf.</th><th id="jt_evo_thdelta" style="text-align:right">Plus-value semaine</th></tr></thead><tbody id="jt_evo_tbody"></tbody></table></div>'+
     '</div>';
   wrapper.appendChild(sec);
 
@@ -9038,6 +9047,35 @@ function jtDel(id,silent){
   else JITO_STATE.extra=JITO_STATE.extra.filter(function(m){return m.id!==id;});
   if(!silent) jtNotify();
 }
+// Modifie tous les montants d'une ligne de l'historique (clé « date|contrat »), comme le ✏️ de Retraite Seb
+function jtEditRow(key){
+  var p=key.split('|'), items=jtAllMoves().filter(function(m){ return m.date===p[0] && (m.ctr||'NN')===p[1]; });
+  var sum={PZ:0,PU:0,SP:0,ZH:0,ZH_SP:0,PO:0}; items.forEach(function(m){ sum[m.type]=(sum[m.type]||0)+m.amt; });
+  var isTr=items.some(function(m){return m.src==='transfer';});
+  var m=document.getElementById('jtRowModal');
+  if(!m){ m=document.createElement('div'); m.id='jtRowModal'; m.style.cssText='display:none;position:fixed;inset:0;background:rgba(0,0,0,0.45);z-index:10000;align-items:center;justify-content:center'; m.onclick=function(e){ if(e.target===m) m.style.display='none'; }; document.body.appendChild(m); }
+  var S='width:100%;box-sizing:border-box;padding:8px 10px;background:var(--bg2);border:1px solid var(--border2);border-radius:6px;color:var(--text);font-size:13px', L='display:block;font-size:11px;color:var(--text2);margin-bottom:3px';
+  var fld=function(k,lab){ return '<div><label style="'+L+'">'+lab+'</label><input id="jtr_'+k+'" type="number" step="0.01" value="'+(sum[k]?Math.round(sum[k]*100)/100:'')+'" style="'+S+'"></div>'; };
+  m.innerHTML='<div style="background:var(--bg);border-radius:12px;padding:22px;width:480px;max-width:94vw;border:1px solid var(--border2)">'
+    +'<h3 style="margin:0 0 4px;font-size:16px">✏️ Modifier la ligne</h3><p style="font-size:12px;color:var(--text2);margin:0 0 14px">Contrat '+(p[1]==='CSQ'?'Conseq':'NN')+(isTr?' · transfert NN → Conseq':'')+' — montants en CZK (laisser vide = 0)</p>'
+    +'<input type="hidden" id="jtr_key" value="'+key+'"><input type="hidden" id="jtr_tr" value="'+(isTr?'1':'')+'">'
+    +'<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">'
+    +'<div style="grid-column:1/-1"><label style="'+L+'">Date</label><input id="jtr_date" type="date" value="'+p[0]+'" style="'+S+'"></div>'
+    +fld('PZ',"Cotisation employeur")+fld('PU','Contribution participant')+fld('SP',"Allocation de l'État")+fld('PO','Contribution autres')
+    +fld('ZH','Valorisation (PÚ/PZ/PO)')+fld('ZH_SP',"Valorisation (État)")
+    +'</div><div id="jtr_err" style="display:none;color:#e06c6c;font-size:12px;margin-top:8px"></div>'
+    +'<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button onclick="document.getElementById(\'jtRowModal\').style.display=\'none\'" style="background:var(--bg3);border:1px solid var(--border2);border-radius:8px;padding:8px 14px;cursor:pointer">Annuler</button><button onclick="jtSaveRow()" style="background:var(--blue);color:#fff;border:none;border-radius:8px;padding:8px 16px;cursor:pointer;font-weight:600">Enregistrer</button></div></div>';
+  m.style.display='flex';
+}
+function jtSaveRow(){
+  var g=function(i){ return document.getElementById(i).value; }, key=g('jtr_key'), p=key.split('|'), date=g('jtr_date'), isTr=!!g('jtr_tr');
+  if(!date){ var e=document.getElementById('jtr_err'); e.textContent='⚠️ Date requise'; e.style.display='block'; return; }
+  jtAllMoves().filter(function(m){ return m.date===p[0] && (m.ctr||'NN')===p[1]; }).forEach(function(m){ jtDel(m.id,true); });
+  ['PZ','PU','SP','PO','ZH','ZH_SP'].forEach(function(k){ var v=parseFloat(String(g('jtr_'+k)).replace(',','.')); if(v){
+    JITO_STATE.extra.push({id:'x'+Date.now().toString(36)+Math.random().toString(36).slice(2,6)+k.toLowerCase(),date:date,type:k,amt:Math.round(v*100)/100,src:isTr?'transfer':'user',ctr:p[1]}); } });
+  document.getElementById('jtRowModal').style.display='none';
+  jtNotify();
+}
 // Supprime tous les versements d'une ligne de l'historique (clé « date|contrat »), comme le 🗑 de Retraite Seb
 function jtDelRow(key){
   var p=key.split('|'), items=jtAllMoves().filter(function(m){ return m.date===p[0] && (m.ctr||'NN')===p[1]; });
@@ -9188,12 +9226,11 @@ function renderJitoSection(){
     var BTN_E='background:var(--bg3);border:1px solid var(--border2);border-radius:6px;padding:3px 8px;cursor:pointer;font-size:11px;margin-right:4px';
     var dataHtml=dts.map(function(d){
       var b=byd[d];
-      // Actions (style Seb) : un ✏️ par versement de la ligne (libellé si plusieurs) + un 🗑 pour toute la ligne
-      var edits=b.items.map(function(m){ return '<button onclick="jtEdit(\''+m.id+'\')" title="Modifier : '+JT_LABELS[m.type]+' '+jtFmt2(m.amt)+'" style="'+BTN_E+'">✏️'+(b.items.length>1?' <span style="font-size:9px;color:var(--text2)">'+JT_SHORT[m.type]+'</span>':'')+'</button>'; }).join('');
-      var acts='<td style="text-align:center;white-space:nowrap">'+edits+'<button onclick="jtDelRow(\''+d+'\')" title="Supprimer la ligne" style="background:var(--bg3);border:1px solid var(--border2);border-radius:6px;padding:3px 8px;cursor:pointer;font-size:11px;color:#e06c6c">🗑</button></td>';
+      // Actions (comme Retraite Seb) : ✏️ = modifier tous les montants de la ligne · 🗑 = supprimer la ligne
+      var acts='<td style="text-align:center;white-space:nowrap"><button onclick="jtEditRow(\''+d+'\')" title="Modifier la ligne" style="'+BTN_E+'">✏️</button><button onclick="jtDelRow(\''+d+'\')" title="Supprimer la ligne" style="background:var(--bg3);border:1px solid var(--border2);border-radius:6px;padding:3px 8px;cursor:pointer;font-size:11px;color:#e06c6c">🗑</button></td>';
       var isC=b.ctr==='CSQ', cc=isC?'#4caf82':'#f97316';
       var gen=b.items.some(function(m){return m.src==='gen';}), usr=b.items.some(function(m){return m.src==='user';});
-      return '<tr><td class="mono" style="white-space:nowrap">'+d.split('|')[0]+' <span style="padding:1px 6px;border-radius:4px;font-size:10px;font-weight:600;background:'+cc+'22;color:'+cc+'">'+(isC?'Conseq':'NN')+'</span>'+(gen?' <span title="Versement attendu (généré)" style="font-size:9px;color:#f0956e">⚙</span>':'')+(usr?' <span title="Saisie manuelle" style="font-size:9px;color:#5a8dee">✎</span>':'')+'</td>'
+      return '<tr><td class="mono" style="white-space:nowrap">'+d.split('|')[0]+' <span style="padding:1px 6px;border-radius:4px;font-size:10px;font-weight:600;background:'+cc+'22;color:'+cc+'">'+(isC?'Conseq':'NN')+'</span></td>'
         +cols.map(function(c){var v=b[c];return '<td class="mono" style="text-align:right'+(v?(c==='ZH'?';color:#9b87d4':(v<0?';color:#e06c6c':'')):';color:var(--text2)')+'">'+(v?fmt(v):'—')+'</td>';}).join('')
         +'<td class="mono" style="text-align:right;font-weight:600">'+fmt(tt(d))+'</td>'+acts+'</tr>';
     }).join('');
@@ -9239,6 +9276,45 @@ function renderJtStmt(){
 }
 // ---- Évolution mensuelle
 function jtEvoSetRange(r){ _jtEvoRange=r; renderJtEvoTab(); }
+var _jtEvoGran='week';
+function jtEvoSetGran(g){ _jtEvoGran=(g==='month')?'month':'week'; renderJtEvoTab(); }
+// Évolution HEBDOMADAIRE (comme Retraite Seb Conseq), à partir du premier versement Conseq de Jito.
+// Valeur = solde NN + parts Conseq × valeur de part de la semaine + montant crédité pas encore investi.
+// Valeurs de part hebdomadaires : CSQ_NAV_W + onglet Historique_Prix (PRICE_HISTORY, mêmes séries que Seb).
+function jtWeekly(){
+  var mv=jtAllMoves(), buys=((JITO_STATE&&JITO_STATE.csq&&JITO_STATE.csq.buys)||[]).slice().sort(function(a,b){return a.date.localeCompare(b.date);});
+  var csq=mv.filter(function(m){return m.ctr==='CSQ';});
+  var starts=csq.map(function(m){return m.date;}).concat(buys.map(function(b){return b.date;})).sort();
+  if(!starts.length) return [];
+  var start=starts[0], today=new Date().toISOString().slice(0,10);
+  var funds=Object.keys(buys.reduce(function(o,b){o[b.fund]=1;return o;},{GLAK:1,DL:1}));
+  var navArr={};
+  funds.forEach(function(f){
+    var m={}, s=(typeof CSQ_NAV_W!=='undefined'&&CSQ_NAV_W[f])||{}; Object.keys(s).forEach(function(d){m[d]=s[d];});
+    var ph=(typeof PRICE_HISTORY!=='undefined'&&PRICE_HISTORY['CONSEQ_'+f])||null; if(ph) Object.keys(ph).forEach(function(d){ var v=+ph[d]; if(v>0&&m[d]==null) m[d]=v; });
+    navArr[f]=Object.keys(m).sort().map(function(d){return [d,m[d]];});
+  });
+  var dset={}; funds.forEach(function(f){ navArr[f].forEach(function(p){ if(p[0]>=start&&p[0]<=today) dset[p[0]]=1; }); });
+  // Dernière valeur de part connue (date de publication) : point final si plus récente que l'historique
+  var liveDate=null, liveNav={};
+  if(typeof CONSEQ_DATA!=='undefined'&&CONSEQ_DATA&&CONSEQ_DATA.funds&&typeof CSQ_NAME2CODE!=='undefined') CONSEQ_DATA.funds.forEach(function(fo){ var c=CSQ_NAME2CODE[fo.name]; if(c&&fo.nav>0) liveNav[c]=fo.nav; if(fo.navDate&&(!liveDate||fo.navDate>liveDate)) liveDate=fo.navDate; });
+  var weeks=Object.keys(dset).sort();
+  if(liveDate&&liveDate<=today&&(!weeks.length||liveDate>weeks[weeks.length-1])) weeks.push(liveDate);
+  if(!weeks.length||weeks[0]>start) weeks.unshift(start);
+  var out=[], navIdx={}, navCur={}; funds.forEach(function(f){navIdx[f]=-1;navCur[f]=null;});
+  for(var i=0;i<weeks.length;i++){
+    var d=weeks[i], isLast=(i===weeks.length-1), useLive=isLast&&(!liveDate||liveDate>=d);
+    funds.forEach(function(f){ var a=navArr[f]; while(navIdx[f]+1<a.length&&a[navIdx[f]+1][0]<=d){ navIdx[f]++; navCur[f]=a[navIdx[f]][1]; } });
+    var nn=0, inv=0, cred=0, bought=0, u={};
+    mv.forEach(function(m){ if(m.date>d) return; if(m.ctr==='CSQ') cred+=m.amt; else nn+=m.amt; if(jtIsInvest(m.type)) inv+=m.amt; });
+    buys.forEach(function(b){ if(b.date>d) return; u[b.fund]=(u[b.fund]||0)+(+b.units||0); bought+=(+b.amount||0); });
+    var fv=0; Object.keys(u).forEach(function(f){ var nv=(useLive&&liveNav[f]!=null)?liveNav[f]:(navCur[f]!=null?navCur[f]:null);
+      if(nv==null){ var lb=buys.filter(function(b){return b.fund===f&&b.date<=d;}).pop(); nv=lb?+lb.nav:0; } fv+=u[f]*nv; });
+    var bal=nn+fv+Math.max(0,cred-bought);
+    out.push({key:d,bal:Math.round(bal*100)/100,inv:Math.round(inv*100)/100});
+  }
+  return out;
+}
 function jtMonthly(){
   var mv=jtAllMoves(); if(!mv.length) return [];
   var out=[], bal=0, inv=0, i=0, now=new Date();
@@ -9256,7 +9332,20 @@ function jtMonthly(){
 }
 function renderJtEvoTab(){
   if(!document.getElementById('jt_evo_line')) return;
-  var all=jtMonthly(); if(!all.length) return;
+  var gran=_jtEvoGran, all=(gran==='week')?jtWeekly():jtMonthly();
+  if(!all.length && gran==='week'){ gran='month'; all=jtMonthly(); }
+  if(!all.length) return;
+  // Plus-value de la période (semaine / mois) = variation de valeur − montants investis sur la période
+  for(var _i=0;_i<all.length;_i++){ var _p=all[_i], _q=all[_i-1]; _p.pvM=_q?((_p.bal-_q.bal)-(_p.inv-_q.inv)):(_p.bal-_p.inv); }
+  var GT=(gran==='week')?'hebdomadaire':'mensuelle', GTh=(gran==='week')?'Semaine':'Mois';
+  var _set=function(id,t){ var e=document.getElementById(id); if(e) e.textContent=t; };
+  _set('jt_evo_title','Évolution de la valeur — '+GT+' (CZK)');
+  _set('jt_evo_dtitle','Delta '+(gran==='week'?'hebdomadaire':'mensuel')+' (CZK) — hors dépôts');
+  _set('jt_evo_thlabel',GTh); _set('jt_evo_thdelta','Plus-value '+(gran==='week'?'semaine':'mois'));
+  _set('jt_evo_note', gran==='week'
+    ? 'Valeur reconstituée semaine par semaine depuis le premier versement Conseq = solde NN + parts Conseq × valeur de part historique (source conseq.cz, mêmes séries que Retraite Seb) + montant crédité pas encore investi, comparée au montant cumulé investi (participant + employeur + État).'
+    : 'Solde reconstitué mois par mois à partir des mouvements du compte (relevés annuels NN 2004-2025 + saisies, contrat Conseq inclus), comparé au montant cumulé versé (participant + employeur + État). La valorisation NN est créditée une fois par an, le 1er janvier.');
+  document.querySelectorAll('#jt_evo_filters .jt-evo-gran').forEach(function(b){ b.classList.toggle('active', b.dataset.g===gran); });
   var now=new Date(), r=_jtEvoRange, from=null;
   var back=function(n){ var d=new Date(now.getFullYear()-n,now.getMonth(),1); return d.getFullYear()+'-'+((d.getMonth()+1)<10?'0':'')+(d.getMonth()+1); };
   if(r==='10a') from=back(10); else if(r==='5a') from=back(5); else if(r==='3a') from=back(3); else if(r==='1a') from=back(1); else if(r==='ytd') from=now.getFullYear()+'-01';
@@ -9282,6 +9371,14 @@ function renderJtEvoTab(){
       {label:'Valeur',data:ser.map(function(p){return p.bal;}),borderColor:'#4caf82',backgroundColor:'rgba(76,175,130,0.12)',fill:true,tension:0.2,borderWidth:2,pointRadius:0},
       {label:'Versé cumulé',data:ser.map(function(p){return p.inv;}),borderColor:'#5a8dee',borderDash:[5,4],fill:false,tension:0.2,borderWidth:2,pointRadius:0}
     ]},options:{responsive:true,maintainAspectRatio:false,interaction:{mode:'index',intersect:false},plugins:{legend:{display:true,position:'top',labels:{color:'#8b95a8',font:{size:12},boxWidth:14,usePointStyle:true}},tooltip:{callbacks:{label:function(c){return c.dataset.label+': '+jtFmt(c.parsed.y)+' CZK';}}}},scales:{y:{ticks:{callback:function(v){return (v/1000).toFixed(0)+'k';},color:'#8b95a8'},grid:{color:'rgba(0,0,0,0.06)'}},x:{ticks:{color:'#8b95a8',maxTicksLimit:14},grid:{display:false}}}}});
+    // Delta par période (hors dépôts), comme Retraite Seb
+    var cd=document.getElementById('jt_evo_delta');
+    if(cd){
+      if(window._jtEvoDelta){try{window._jtEvoDelta.destroy();}catch(e){}}
+      var dv2=ser.map(function(p){return Math.round(p.pvM);});
+      window._jtEvoDelta=new Chart(cd.getContext('2d'),{type:'bar',data:{labels:ser.map(function(p){return p.key;}),datasets:[{label:'Plus-value '+(gran==='week'?'semaine':'mois'),data:dv2,backgroundColor:dv2.map(function(v){return v>=0?'rgba(76,175,130,0.75)':'rgba(224,108,108,0.75)';}),borderRadius:2}]},
+        options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false},tooltip:{callbacks:{label:function(c){return (c.parsed.y>=0?'+':'')+jtFmt(c.parsed.y)+' CZK';}}}},scales:{y:{ticks:{color:'#8b95a8',callback:function(v){return jtFmt(v);}},grid:{color:'rgba(0,0,0,0.06)'}},x:{ticks:{color:'#8b95a8',maxTicksLimit:14},grid:{display:false}}}}});
+    }
     var yrs=jtYears().filter(function(y){ return !from || (y.year+'-12')>=from; });
     var cb=document.getElementById('jt_evo_bar');
     if(cb){
@@ -9293,7 +9390,7 @@ function renderJtEvoTab(){
     }
   }
   var tb=document.getElementById('jt_evo_tbody');
-  if(tb) tb.innerHTML=ser.slice().reverse().map(function(p){ var g=p.bal-p.inv, pc=p.inv?g/p.inv*100:null; return '<tr><td class="mono">'+p.key+'</td><td class="mono" style="text-align:right">'+jtFmt(p.inv)+'</td><td class="mono" style="text-align:right">'+jtFmt(p.bal)+'</td><td class="mono" style="text-align:right;color:'+jtColOf(g)+'">'+(g>=0?'+':'')+jtFmt(g)+'</td><td class="mono" style="text-align:right;color:'+jtColOf(pc)+'">'+jtPct(pc)+'</td><td class="mono" style="text-align:right;color:var(--text2)">'+(p.flow?jtFmt(p.flow):'·')+'</td></tr>'; }).join('');
+  if(tb) tb.innerHTML=ser.slice().reverse().map(function(p){ var g=p.bal-p.inv, pc=p.inv?g/p.inv*100:null; return '<tr><td class="mono">'+p.key+'</td><td class="mono" style="text-align:right">'+jtFmt(p.inv)+'</td><td class="mono" style="text-align:right">'+jtFmt(p.bal)+'</td><td class="mono" style="text-align:right;color:'+jtColOf(g)+'">'+(g>=0?'+':'')+jtFmt(g)+'</td><td class="mono" style="text-align:right;color:'+jtColOf(pc)+'">'+jtPct(pc)+'</td><td class="mono" style="text-align:right;color:'+jtColOf(p.pvM)+'">'+(p.pvM>=0?'+':'')+jtFmt(p.pvM)+'</td></tr>'; }).join('');
 }
 
 
