@@ -856,6 +856,11 @@
         style="padding:8px 16px;background:#7c3aed;color:#fff;border:none;border-radius:var(--radius-sm);font-size:12px;cursor:pointer;display:flex;align-items:center;gap:6px;font-weight:600">
         ＋ Nouvelle commission
       </button>
+
+      <button onclick="cryptoXferOpen()" title="Transférer des lignes crypto d'un broker vers un autre (ex. Finst → LEDGER) en gardant date et prix d'achat"
+        style="padding:8px 16px;background:#f59e0b;color:#fff;border:none;border-radius:var(--radius-sm);font-size:12px;cursor:pointer;display:flex;align-items:center;gap:6px;font-weight:600">
+        ⇄ Transfert crypto
+      </button>
     </div>
 
 
@@ -4124,6 +4129,128 @@ window.mainCommDel=function(idx){
   const hid=MAIN_COMM[idx].hid;
   MAIN_COMM.splice(idx,1); mainCommSave(); mainCommHistRender(hid); mainCommRefresh();
 };
+// ── Transfert crypto entre brokers (ex. Finst → LEDGER) ─────────────────────────
+// Les lignes d'achat sont DÉPLACÉES (broker changé), les plus anciennes d'abord : date et prix d'achat conservés.
+// Transfert partiel : la ligne est scindée (coût, frais et taxes au prorata). Historique dans r.xfer=[{from,to,date}].
+// Frais réseau (en crypto) : enregistrés comme commission (MAIN_COMM) sur les lignes arrivées -> la quantité baisse,
+// le coût d'achat ne change pas, la valeur des unités perdues apparaît en frais. Frais en € : ajoutés aux frais (comm).
+// Annulation : instantané de BOOK2_ROWS + MAIN_COMM avant le transfert (localStorage crypto_xfer_undo).
+function _cxCryptoRows(){ ensureBook2Ids(); return (typeof BOOK2_ROWS!=='undefined'?BOOK2_ROWS:[]).filter(function(r){ return r && (/crypto/i.test(r.typeInv||'') || /\/EUR$/.test(r.ticker||'')) && /\//.test(r.ticker||''); }); }
+function _cxAvail(tk,br){ return _cxCryptoRows().filter(function(r){ return r.ticker===tk && r.broker===br; }).reduce(function(s,r){ return s+Math.max(0,effCurQty(r)); },0); }
+function _cxFmt(n){ return (+n||0).toLocaleString('fr',{maximumFractionDigits:8}); }
+window.cryptoXferOpen=function(){
+  const rows=_cxCryptoRows(); if(!rows.length){ alert('Aucune ligne crypto dans le portefeuille.'); return; }
+  let m=document.getElementById('cryptoXferModal');
+  if(!m){ m=document.createElement('div'); m.id='cryptoXferModal'; m.style.cssText='display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:9999;align-items:center;justify-content:center;padding:20px'; m.addEventListener('click',function(e){ if(e.target===m) m.style.display='none'; }); document.body.appendChild(m); }
+  const tks=[...new Set(rows.map(function(r){ return r.ticker; }))];
+  const brs=[...new Set(_cxCryptoRows().map(function(r){ return r.broker; }).concat(['LEDGER']))];
+  const today=new Date().toISOString().slice(0,10);
+  const undo=localStorage.getItem('crypto_xfer_undo');
+  const L=function(t){ return `<label style="font-size:11px;color:var(--text2);display:block;margin-bottom:4px">${t}</label>`; };
+  m.innerHTML=`<div class="card" style="max-width:620px;width:100%;max-height:90vh;overflow:auto;padding:22px">
+    <h3 style="font-size:15px;font-weight:700;margin-bottom:6px">⇄ Transfert crypto entre brokers</h3>
+    <p class="section-desc" style="margin-bottom:14px;font-size:12px">Les lignes d'achat sont déplacées vers le broker de destination (les plus anciennes d'abord) en conservant leur <b>date</b> et leur <b>prix d'achat</b>. Un transfert partiel scinde la ligne concernée.</p>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+      <div>${L('Crypto')}<select id="cx_tk" onchange="cryptoXferRecalc(true)" style="${_mfi}">${tks.map(function(t){ return `<option value="${t}">${t}</option>`; }).join('')}</select></div>
+      <div>${L('Date du transfert')}<input id="cx_date" type="date" value="${today}" style="${_mfi}"></div>
+      <div>${L('Depuis (broker)')}<select id="cx_from" onchange="cryptoXferRecalc(true)" style="${_mfi}"></select></div>
+      <div>${L('Vers (broker)')}<input id="cx_to" list="cx_to_list" value="LEDGER" oninput="cryptoXferRecalc()" style="${_mfi}"><datalist id="cx_to_list">${brs.map(function(b){ return `<option value="${b}">`; }).join('')}</datalist></div>
+      <div style="grid-column:1/-1">${L('Quantité à transférer')}<div style="display:flex;gap:8px"><input id="cx_qty" type="number" step="any" oninput="cryptoXferRecalc()" style="${_mfi}"><button onclick="cryptoXferAll()" style="padding:0 14px;background:var(--bg3);border:1px solid var(--border2);border-radius:6px;color:var(--text);font-size:12px;cursor:pointer;white-space:nowrap">Tout</button></div></div>
+      <div>${L('Frais réseau (en crypto, déduits de la quantité)')}<input id="cx_feeq" type="number" step="any" value="0" oninput="cryptoXferRecalc()" style="${_mfi}"></div>
+      <div>${L('Prix pour valoriser les frais réseau (€)')}<input id="cx_feepx" type="number" step="any" oninput="cryptoXferRecalc()" style="${_mfi}"></div>
+      <div>${L('Frais de retrait / transfert en € (optionnel)')}<input id="cx_feee" type="number" step="any" value="0" oninput="cryptoXferRecalc()" style="${_mfi}"></div>
+    </div>
+    <div id="cx_prev" style="margin-top:14px;font-size:12px;line-height:1.6"></div>
+    <div style="display:flex;gap:10px;margin-top:16px;justify-content:space-between;flex-wrap:wrap">
+      <button onclick="cryptoXferUndo()" ${undo?'':'disabled'} title="Restaure le portefeuille tel qu'il était avant le dernier transfert" style="padding:8px 14px;background:var(--bg3);border:1px solid var(--border2);border-radius:6px;color:${undo?'var(--text)':'var(--text3)'};font-size:12px;cursor:${undo?'pointer':'default'}">↶ Annuler le dernier transfert</button>
+      <div style="display:flex;gap:10px"><button onclick="document.getElementById('cryptoXferModal').style.display='none'" style="padding:8px 16px;background:var(--bg3);border:1px solid var(--border2);border-radius:6px;color:var(--text);font-size:12px;cursor:pointer">Fermer</button>
+      <button onclick="cryptoXferSave()" style="padding:8px 16px;background:#f59e0b;border:none;border-radius:6px;color:#fff;font-size:12px;font-weight:600;cursor:pointer">⇄ Transférer</button></div>
+    </div></div>`;
+  m.style.display='flex';
+  cryptoXferRecalc(true);
+};
+window.cryptoXferAll=function(){ const tk=document.getElementById('cx_tk').value, fr=document.getElementById('cx_from').value; document.getElementById('cx_qty').value=+_cxAvail(tk,fr).toFixed(10); cryptoXferRecalc(); };
+window.cryptoXferRecalc=function(reset){
+  const tk=document.getElementById('cx_tk').value, fs=document.getElementById('cx_from');
+  if(reset){
+    const brs=[...new Set(_cxCryptoRows().filter(function(r){ return r.ticker===tk && effCurQty(r)>1e-12; }).map(function(r){ return r.broker; }))];
+    const prev=fs.value; fs.innerHTML=brs.map(function(b){ return `<option value="${b}">${b} — ${_cxFmt(_cxAvail(tk,b))} dispo</option>`; }).join('');
+    if(brs.indexOf(prev)>=0) fs.value=prev; else if(brs.indexOf('Finst')>=0) fs.value='Finst';
+    const px=(typeof CURRENT_PRICES!=='undefined' && CURRENT_PRICES[tk])? +CURRENT_PRICES[tk].price : null;
+    document.getElementById('cx_feepx').value = px? Math.round(px*100)/100 : '';
+  }
+  const fr=fs.value, to=(document.getElementById('cx_to').value||'').trim(), av=_cxAvail(tk,fr);
+  const q=parseFloat(document.getElementById('cx_qty').value)||0, fq=parseFloat(document.getElementById('cx_feeq').value)||0, fpx=parseFloat(document.getElementById('cx_feepx').value)||0, fe=parseFloat(document.getElementById('cx_feee').value)||0;
+  const box=document.getElementById('cx_prev'); if(!box) return;
+  let warn='';
+  if(to && to===fr) warn='⚠️ Le broker de destination doit être différent du broker source.';
+  else if(q>av+1e-12) warn='⚠️ Quantité supérieure au disponible chez '+fr+' ('+_cxFmt(av)+').';
+  else if(fq>=q && q>0) warn='⚠️ Les frais réseau doivent être inférieurs à la quantité transférée.';
+  // lignes concernées (les plus anciennes d'abord)
+  const src=_cxCryptoRows().filter(function(r){ return r.ticker===tk && r.broker===fr && effCurQty(r)>1e-12; }).sort(function(a,b){ return String(a.date).localeCompare(String(b.date)); });
+  let rem=q, n=0, part=false, cost=0; src.forEach(function(r){ if(rem<=1e-12) return; const e=effCurQty(r), t=Math.min(e,rem); n++; if(t<e-1e-12) part=true; cost+=(+r.costEur||0)*(t/(+r.qty||e)); rem-=t; });
+  box.innerHTML = q>0 ? (`<div style="background:var(--bg2);border:1px solid var(--border);border-radius:6px;padding:10px 12px">`
+    +`<b>${_cxFmt(q)} ${tk.split('/')[0]}</b> de <b>${fr}</b> vers <b>${to||'?'}</b> · ${n} ligne(s) d'achat déplacée(s)${part?' (dont 1 scindée)':''} · coût d'achat transféré ≈ ${Math.round(cost).toLocaleString('fr')} €`
+    +`<br>Reçu sur ${to||'?'} : <b>${_cxFmt(Math.max(0,q-fq))} ${tk.split('/')[0]}</b>`
+    +((fq>0||fe>0)?`<br>Frais : ${fq>0?_cxFmt(fq)+' '+tk.split('/')[0]+' ≈ '+(Math.round(fq*fpx*100)/100).toLocaleString('fr')+' €':''}${fq>0&&fe>0?' + ':''}${fe>0?(Math.round(fe*100)/100).toLocaleString('fr')+' €':''}`:'')
+    +`</div>`) : '';
+  if(warn) box.innerHTML+=`<div style="color:#e06c6c;margin-top:6px">${warn}</div>`;
+};
+window.cryptoXferSave=function(){
+  const tk=document.getElementById('cx_tk').value, fr=document.getElementById('cx_from').value, to=(document.getElementById('cx_to').value||'').trim(), date=document.getElementById('cx_date').value||new Date().toISOString().slice(0,10);
+  const q=parseFloat(document.getElementById('cx_qty').value)||0, fq=parseFloat(document.getElementById('cx_feeq').value)||0, fpx=parseFloat(document.getElementById('cx_feepx').value)||0, fe=parseFloat(document.getElementById('cx_feee').value)||0;
+  const av=_cxAvail(tk,fr);
+  if(!fr||!to){ alert('Choisis le broker source et le broker de destination.'); return; }
+  if(to===fr){ alert('Le broker de destination doit être différent du broker source.'); return; }
+  if(!(q>0)){ alert('Indique la quantité à transférer.'); return; }
+  if(q>av+1e-12){ alert('Quantité supérieure au disponible chez '+fr+' ('+_cxFmt(av)+').'); return; }
+  if(fq<0||fe<0||fq>=q){ alert('Frais invalides (les frais réseau doivent être inférieurs à la quantité).'); return; }
+  if(fq>0 && !(fpx>0)){ alert('Indique le prix pour valoriser les frais réseau.'); return; }
+  if(!confirm('Transférer '+_cxFmt(q)+' '+tk+' de '+fr+' vers '+to+' (le '+date+') ?')) return;
+  // instantané pour annulation
+  try{ localStorage.setItem('crypto_xfer_undo', JSON.stringify({rows:BOOK2_ROWS, comm:MAIN_COMM, at:new Date().toISOString(), desc:_cxFmt(q)+' '+tk+' '+fr+' → '+to})); }catch(e){}
+  const src=_cxCryptoRows().filter(function(r){ return r.ticker===tk && r.broker===fr && effCurQty(r)>1e-12; }).sort(function(a,b){ return String(a.date).localeCompare(String(b.date)); });
+  const moved=[]; let rem=q;
+  const scale=function(v,k){ return (v==null||v==='')?v:Math.round((+v)*k*100)/100; };
+  src.forEach(function(r){
+    if(rem<=1e-12) return;
+    const e=effCurQty(r), t=Math.min(e,rem);
+    const hist=(r.xfer||[]).concat([{from:fr,to:to,date:date}]);
+    if(t>=e-1e-12){ r.broker=to; r.xfer=hist; r._modified=true; moved.push(r); }
+    else{
+      const base=+r.qty||0, k=t/base;
+      const nr=Object.assign({}, r, { _id:'b2_'+Math.random().toString(36).slice(2,10), broker:to, qty:Math.round(t*1e10)/1e10, cost:scale(r.cost,k), costEur:scale(r.costEur,k), comm:scale(r.comm,k), taxe:scale(r.taxe,k), xfer:hist, _modified:true, _extra:true });
+      r.qty=Math.round((base-t)*1e10)/1e10; r.cost=scale(r.cost,1-k); r.costEur=scale(r.costEur,1-k); r.comm=scale(r.comm,1-k); r.taxe=scale(r.taxe,1-k); r._modified=true;
+      BOOK2_ROWS.splice(BOOK2_ROWS.indexOf(r)+1,0,nr); moved.push(nr);
+    }
+    rem-=t;
+  });
+  // frais réseau : prélevés sur les lignes arrivées, les plus récentes d'abord
+  if(fq>0){ const batch='cxf'+Math.random().toString(36).slice(2,9); let fr2=fq;
+    moved.slice().sort(function(a,b){ return String(b.date).localeCompare(String(a.date)); }).forEach(function(r){ if(fr2<=1e-12) return; const t=Math.min(effCurQty(r),fr2); if(t<=0) return;
+      MAIN_COMM.push({ hid:r._id, batch:batch, kind:'transfer', broker:to, nom:r.name, isin:r.isin||'', ticker:r.ticker, date:date, devise:'EUR', qty:t, px:fpx, cout:t*fpx, coutEur:t*fpx }); fr2-=t; }); }
+  // frais en € : ajoutés aux frais de la ligne arrivée la plus récente
+  if(fe>0 && moved.length){ const last=moved.slice().sort(function(a,b){ return String(b.date).localeCompare(String(a.date)); })[0];
+    const cur=last.commCur||last.currency||'EUR'; const add=(cur==='EUR')?fe:(typeof eurToCur==='function'?eurToCur(fe,cur):fe); last.comm=Math.round(((+last.comm||0)+add)*100)/100; if(!last.commCur) last.commCur='EUR'; }
+  mainCommSave(); _persistExtraRows();
+  document.getElementById('cryptoXferModal').style.display='none';
+  const tbody=document.getElementById('posTableBody'); if(tbody){ tbody.innerHTML=''; buildPosTable(); if(typeof updateTableRows==='function') updateTableRows(); }
+  if(typeof refreshTotalFromRows==='function') refreshTotalFromRows();
+  if(typeof _reRenderAllTabs==='function') _reRenderAllTabs(); else mainCommRefresh();
+  alert('Transfert effectué : '+moved.length+' ligne(s) déplacée(s) vers '+to+'.');
+};
+window.cryptoXferUndo=function(){
+  let s=null; try{ s=JSON.parse(localStorage.getItem('crypto_xfer_undo')||'null'); }catch(e){}
+  if(!s||!Array.isArray(s.rows)){ alert('Aucun transfert à annuler.'); return; }
+  if(!confirm('Annuler le dernier transfert ('+(s.desc||'')+') ?\nLe portefeuille revient à son état d\'avant le transfert.')) return;
+  BOOK2_ROWS.length=0; s.rows.forEach(function(r){ BOOK2_ROWS.push(r); });
+  MAIN_COMM=Array.isArray(s.comm)?s.comm:[]; window.MAIN_COMM=MAIN_COMM;
+  mainCommSave(); _persistExtraRows(); localStorage.removeItem('crypto_xfer_undo');
+  const m=document.getElementById('cryptoXferModal'); if(m) m.style.display='none';
+  const tbody=document.getElementById('posTableBody'); if(tbody){ tbody.innerHTML=''; buildPosTable(); if(typeof updateTableRows==='function') updateTableRows(); }
+  if(typeof refreshTotalFromRows==='function') refreshTotalFromRows();
+  if(typeof _reRenderAllTabs==='function') _reRenderAllTabs(); else mainCommRefresh();
+};
 function mainCommRefresh(){
   try{ if(typeof buildPosTable==='function') buildPosTable(true); }catch(e){}
   try{ if(typeof refreshEditerTotals==='function') refreshEditerTotals(); }catch(e){}
@@ -4208,7 +4335,7 @@ function buildPosTable(rebuild) {
       <td style="padding:6px 14px"><strong>${r.name}</strong></td>
       <td style="padding:6px 10px">${r.typeInv ? `<span style="font-size:10px;padding:2px 7px;border-radius:4px;background:var(--bg3);border:1px solid var(--border2);white-space:nowrap">${r.typeInv}</span>` : '<span style="color:var(--text3)">—</span>'}</td>
       <td class="mono" style="font-size:11px;padding:6px 14px">${r.ticker}</td>
-      <td style="font-size:11px;color:var(--text2);padding:6px 14px">${r.broker}</td>
+      <td style="font-size:11px;color:var(--text2);padding:6px 14px">${r.broker}${(r.xfer&&r.xfer.length)?` <span title="${r.xfer.map(x=>'Transféré de '+x.from+' vers '+x.to+' le '+x.date).join(' · ')}" style="cursor:help;color:#f59e0b">⇄</span>`:''}</td>
       <td style="font-size:11px;color:var(--text2);padding:6px 14px">${r.date}</td>
       <td style="padding:6px 14px"><span style="font-size:10px;font-weight:600;padding:2px 5px;border-radius:3px;background:var(--bg3);border:1px solid var(--border)">${r.currency}</span></td>
       <td class="mono" style="text-align:right;padding:6px 14px"${(row.qtyCur!=null && Math.abs(row.qtyCur-Number(r.qty))>1e-9)?` title="Qté achetée : ${Number(r.qty).toLocaleString('fr',{maximumFractionDigits:8})} (parts prélevées par commissions UC)"`:''}>${Number(row.qtyCur!=null?row.qtyCur:r.qty).toLocaleString('fr',{maximumFractionDigits:8})}</td>
