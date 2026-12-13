@@ -1139,6 +1139,37 @@ function reEditRent3(id,i){ const arr=_reRent3List(id); if(!arr[i])return; const
     submitLabel:'✓ Enregistrer',
     onSubmit:v=>{ arr[i]={d:(v.d||''),rev:Math.round(v.rev||0)||0,fees:Math.round(v.fees||0)||0,label:(v.label||'')}; _reSaveList('re_rental3',id,arr); renderImmo(); } });
 }
+// ── Coûts supplémentaires ajoutés au « Coût total » d'un bien (ex. climatisation, travaux) ──
+// Stockés dans re_cost_extra = { id: [{label, amt, d}] } (montant dans la devise du bien) ; synchronisés avec le Sheet.
+function _reCostExtra(id){ const m=_reLoadJSON('re_cost_extra'); return Array.isArray(m[id])? m[id] : []; }
+function _reCostExtraSum(id){ return _reCostExtra(id).reduce((s,x)=>s+(+x.amt||0),0); }
+function _reApplyTotals(){
+  REAL_ESTATE.forEach(a=>{
+    if(a._baseTotal==null) a._baseTotal=a.total;
+    const ex=_reCostExtraSum(a.id);
+    if(a.hasLedger){ a.total = a.initial + _reMortCost(a.id) + _reMortInsur(a.id) + ex; a.income = _reRentRev(a.id); }
+    else a.total = a._baseTotal + ex;
+    if(a.hasRent2){ a.income = _reRent2Rev(a.id); } if(a.hasRent3){ a.income = _reRent3Rev(a.id); }
+  });
+}
+function reAddCost(id,i){ const a=REAL_ESTATE.find(x=>x.id===id); const arr=_reCostExtra(id); const cur=(i!=null)?arr[i]:null; const dev=_reCur(a)==='EUR'?'EUR':'Kč';
+  reFormModal({ title:(cur?'Modifier le coût — ':'Nouveau coût — ')+(a?a.name:id),
+    fields:[ {key:'label',label:'Poste',type:'text',value:cur?cur.label:'',placeholder:'ex: Climatisation, Travaux salle de bain',full:true}, {key:'amt',label:'Montant ('+dev+')',value:cur?cur.amt:'',step:'any'}, {key:'d',label:'Date (optionnel)',type:'text',value:cur?(cur.d||''):'',placeholder:'ex: 03/2026'} ],
+    submitLabel:cur?'✓ Enregistrer':'✓ Ajouter le coût',
+    onSubmit:v=>{ if(!v.label||v.amt==null||isNaN(v.amt)){ alert('Renseigne le poste et le montant.'); return false; }
+      const row={label:String(v.label).trim(),amt:Math.round(v.amt*100)/100,d:(v.d||'').trim()};
+      if(cur) arr[i]=row; else arr.push(row);
+      _reSaveList('re_cost_extra',id,arr); renderImmo(); } });
+}
+function reDelCost(id,i){ const arr=_reCostExtra(id); if(!arr[i]) return; if(!confirm('Supprimer le coût « '+arr[i].label+' » ?')) return; arr.splice(i,1); _reSaveList('re_cost_extra',id,arr); renderImmo(); }
+// Lignes HTML des coûts ajoutés (3 colonnes : poste / montant / montant converti) + bouton d'ajout
+function _reCostExtraRows(a,fmtMain,fmtAlt){
+  const mono="font-family:'DM Mono',monospace";
+  return _reCostExtra(a.id).map((x,i)=>`<tr style="border-bottom:1px solid var(--border)"><td style="padding:7px 12px">${String(x.label).replace(/</g,'&lt;')}${x.d?` <span style="font-size:10px;color:var(--text2)">· ${String(x.d).replace(/</g,'&lt;')}</span>`:''} <button onclick="reAddCost('${a.id}',${i})" title="Modifier" style="margin-left:6px;padding:1px 6px;background:var(--bg3);border:1px solid var(--border2);border-radius:4px;cursor:pointer;font-size:10px">✏️</button><button onclick="reDelCost('${a.id}',${i})" title="Supprimer" style="margin-left:4px;padding:1px 6px;background:var(--bg3);border:1px solid var(--border2);border-radius:4px;cursor:pointer;font-size:10px;color:#e06c6c">🗑</button></td><td style="padding:7px 12px;text-align:right;${mono}">${fmtMain(+x.amt||0)}</td><td style="padding:7px 12px;text-align:right;${mono};color:var(--text2)">${fmtAlt(+x.amt||0)}</td></tr>`).join('');
+}
+function _reCostHead(a,title){
+  return `<div style="display:flex;justify-content:space-between;align-items:center;margin:14px 0 8px;flex-wrap:wrap;gap:8px"><h4 style="margin:0">${title}</h4><button onclick="reAddCost('${a.id}')" style="padding:6px 12px;border:1px solid var(--border2);border-radius:6px;background:var(--blue);color:#fff;cursor:pointer;font-size:12px;font-weight:600">+ Ajouter un coût</button></div>`;
+}
 function reDelRent3(id){ const arr=_reRent3List(id); if(!arr.length)return; if(!confirm('Retirer la derniere ligne ?'))return; arr.pop(); _reSaveList('re_rental3',id,arr); renderImmo(); }
 function _reRent3Table(a){
   const arr=_reRent3List(a.id); const tr=arr.reduce((s,x)=>s+(+x.rev||0),0), tf=arr.reduce((s,x)=>s+(+x.fees||0),0), tn=tr-tf;
@@ -1171,13 +1202,14 @@ function _reLedgerPane(a,act){
   const rIns=rent.reduce((s,x)=>s+(+x.ins||0),0);
   const rCost=rElec+rFees+rIns, rNet=rRev-rCost;
   const detTot=a.details.reduce((s,d)=>s+d[1],0);
-  const coutTotal=detTot+mortCost+mortIns;
+  const coutTotal=detTot+mortCost+mortIns+_reCostExtraSum(a.id);
   const kpi=(label,val,sub,col)=>`<div class="card" style="padding:14px"><div class="kpi-label">${label}</div><div class="kpi-value" style="font-size:18px${col?';color:'+col:''}">${val}</div>${sub?`<div style="font-size:10px;color:var(--text2)">${sub}</div>`:''}</div>`;
   const TH='padding:8px 12px;position:sticky;top:0;background:var(--bg2);z-index:2';
   const THr='padding:8px 12px;text-align:right;position:sticky;top:0;background:var(--bg2);z-index:2';
   const THc='padding:8px 12px;text-align:center;position:sticky;top:0;background:var(--bg2);z-index:2';
   const act2=(fnE,fnD)=>`<td style="padding:6px 8px;text-align:center;white-space:nowrap"><button onclick="${fnE}" title="Modifier" style="border:1px solid var(--border2);background:var(--bg2);border-radius:5px;cursor:pointer;font-size:12px;padding:2px 7px">✏️</button> <button onclick="${fnD}" title="Annuler" style="border:1px solid var(--border2);background:var(--bg2);border-radius:5px;cursor:pointer;font-size:12px;padding:2px 7px;color:#e06c6c">🗑</button></td>`;
   let dr=''; a.details.forEach(d=>{ dr+=`<tr style="border-bottom:1px solid var(--border)"><td style="padding:7px 12px">${d[0]}</td><td style="padding:7px 12px;text-align:right;font-family:'DM Mono',monospace">${_reCZK(d[1])}</td><td style="padding:7px 12px;text-align:right;font-family:'DM Mono',monospace;color:var(--text2)">${_reEUR(_reHistE(d[1],a))}</td></tr>`; });
+  dr+=_reCostExtraRows(a,_reCZK,n=>_reEUR(_reHistE(n,a)));
   dr+=`<tr style="border-bottom:1px solid var(--border)"><td style="padding:7px 12px">Coût hypothèque (intérêts cumulés)</td><td style="padding:7px 12px;text-align:right;font-family:'DM Mono',monospace;color:#f0956e">${_reCZK(mortCost)}</td><td style="padding:7px 12px;text-align:right;font-family:'DM Mono',monospace;color:var(--text2)">${_reEUR(_reHistE(mortCost,a))}</td></tr>`;
   dr+=`<tr style="border-bottom:1px solid var(--border)"><td style="padding:7px 12px">Assurance hypothèque (cumulée)</td><td style="padding:7px 12px;text-align:right;font-family:'DM Mono',monospace;color:#f0956e">${_reCZK(mortIns)}</td><td style="padding:7px 12px;text-align:right;font-family:'DM Mono',monospace;color:var(--text2)">${_reEUR(_reHistE(mortIns,a))}</td></tr>`;
   let mr=''; mort.map((x,i)=>[x,i]).reverse().forEach(([x,i])=>{ const pay=(+x.principal||0)+(+x.interest||0); mr+=`<tr style="border-bottom:1px solid var(--border)"><td style="padding:6px 12px">${x.m}</td><td style="padding:6px 12px;text-align:right;font-family:'DM Mono',monospace">${_reCZK(pay)}</td><td style="padding:6px 12px;text-align:right;font-family:'DM Mono',monospace">${_reCZK(x.principal)}</td><td style="padding:6px 12px;text-align:right;font-family:'DM Mono',monospace;color:#f0956e">${_reCZK(x.interest)}</td><td style="padding:6px 12px;text-align:right;font-family:'DM Mono',monospace;color:#f0956e">${_reCZK(x.insur||0)}</td>${act2(`reEditMort('${a.id}',${i})`,`reDelMort('${a.id}',${i})`)}</tr>`; });
@@ -1186,7 +1218,7 @@ function _reLedgerPane(a,act){
   return `<div class="re-pane" data-re="${a.id}" style="${act===a.id?'':'display:none'}">
     <h3 style="margin:0 0 4px">${a.name}</h3><p style="font-size:12px;color:var(--text2);margin:0 0 16px">${a.loc}${a.m2txt?' · '+a.m2txt:(a.m2?' · '+a.m2+' m²':'')} · taux d'achat ${a.acq} CZK/€</p>
     ${_reBandCards({P:_reCZK, initial:a.initial, total:a.total, capitalDue:(6900000-sumCap), rev:rRev, cost:rCost, net:rNet, est:est, pv:pvCzk, initialSub:_reEUR(iE)+' · taux achat', totalSub:'prix initial + intérêts + assurance', capitalSub:'6 900 000 − capital remboursé', estSub:_reEUR(sE)+' · taux courant', pvSub:(pvE>=0?'+':'')+_reEUR(pvE)})}
-    <h4 style="margin:14px 0 8px">Coût total</h4>
+    ${_reCostHead(a,'Coût total')}
     <div class="card" style="padding:0;overflow:auto;max-height:420px"><table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr style="text-transform:uppercase;font-size:10px;color:var(--text2)"><th style="${TH};text-align:left">Poste</th><th style="${THr}">Montant (CZK)</th><th style="${THr}">EUR (taux achat)</th></tr></thead><tbody>${dr}</tbody><tfoot><tr style="border-top:2px solid var(--border2);font-weight:700"><td style="padding:8px 12px">TOTAL coût total</td><td style="padding:8px 12px;text-align:right;font-family:'DM Mono',monospace">${_reCZK(coutTotal)}</td><td style="padding:8px 12px;text-align:right;font-family:'DM Mono',monospace;color:var(--text2)">${_reEUR(_reHistE(coutTotal,a))}</td></tr></tfoot></table></div>
     <div style="display:flex;justify-content:space-between;align-items:center;margin:20px 0 8px;flex-wrap:wrap;gap:8px"><h4 style="margin:0">Hypothèque — remboursement mensuel</h4><div style="display:flex;gap:8px">${btn(`reAddMort('${a.id}')`,'+ Ajouter mensualité','var(--blue)')}${btn(`reDelMort('${a.id}')`,'🗑 Retirer dernier')}</div></div>
     <div class="card" style="padding:0;overflow:auto;max-height:380px"><table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr style="text-transform:uppercase;font-size:10px;color:var(--text2)"><th style="${TH};text-align:left">Mois</th><th style="${THr}">Mensualité</th><th style="${THr}">Part capital</th><th style="${THr}">Intérêts</th><th style="${THr}">Assurance</th><th style="${THc}">Action</th></tr></thead><tbody>${mr}</tbody><tfoot><tr style="border-top:2px solid var(--border2);font-weight:700"><td style="padding:8px 12px">TOTAL (${mort.length} mois)</td><td style="padding:8px 12px;text-align:right;font-family:'DM Mono',monospace">${_reCZK(sumPay)}</td><td style="padding:8px 12px;text-align:right;font-family:'DM Mono',monospace">${_reCZK(sumCap)}</td><td style="padding:8px 12px;text-align:right;font-family:'DM Mono',monospace;color:#f0956e">${_reCZK(mortCost)}</td><td style="padding:8px 12px;text-align:right;font-family:'DM Mono',monospace;color:#f0956e">${_reCZK(mortIns)}</td><td></td></tr></tfoot></table></div>
@@ -1218,7 +1250,7 @@ function _reBandCards(o){
 function renderImmo(){
   const cont=document.getElementById('immo'); if(!cont) return;
   const act = window._reActive || 'summary';
-  REAL_ESTATE.forEach(a=>{ if(a.hasLedger){ a.total = a.initial + _reMortCost(a.id) + _reMortInsur(a.id); a.income = _reRentRev(a.id); } if(a.hasRent2){ a.income = _reRent2Rev(a.id); } if(a.hasRent3){ a.income = _reRent3Rev(a.id); } });
+  _reApplyTotals();
   const tabBtn = (id,label,on) => `<button class="re-tab" data-re="${id}" onclick="_reSwitch('${id}')" style="padding:8px 15px;border:none;border-bottom:2px solid ${on?'var(--blue)':'transparent'};border-radius:6px 6px 0 0;cursor:pointer;font-size:13px;font-weight:600;background:${on?'var(--card)':'var(--bg2)'};color:var(--text)">${label}</button>`;
   let tabs = tabBtn('summary','Summary',act==='summary');
   REAL_ESTATE.forEach(a=> tabs += tabBtn(a.id,a.name,act===a.id));
@@ -1284,17 +1316,18 @@ function renderImmo(){
     const pvNat=est-a.total, pc=pvNat>=0?'#4caf82':'#e06c6c';
     const pvAltNum= eur? (_czkEst(a,est)-_czkCost(a,a.total)) : (_eurEst(a,est)-_eurCost(a,a.total));
     const altPv=(pvAltNum>=0?'+':'')+(eur?_reCZK(pvAltNum):_reEUR(pvAltNum));
-    const detTot=a.details.reduce((s,d)=>s+(+d[1]||0),0);
+    const detTot=a.details.reduce((s,d)=>s+(+d[1]||0),0)+_reCostExtraSum(a.id);
     const _rv = a.hasRent2?_reRent2Rev(a.id):(a.hasRent3?_reRent3Rev(a.id):0);
     const _ct = a.hasRent2?_reRent2List(a.id).reduce((s,x)=>s+(+x.ins||0)+(+x.fees||0),0):(a.hasRent3?_reRent3Cost(a.id):0);
     const _nt = _rv-_ct;
     let dr='';
     a.details.forEach(d=>{ const alt=eur? _reCZK(d[1]*a.acq) : _reEUR(d[1]/a.acq); dr += `<tr style="border-bottom:1px solid var(--border)"><td style="padding:7px 12px">${d[0]}</td><td style="padding:7px 12px;text-align:right;font-family:'DM Mono',monospace">${_reP(a,d[1])}</td><td style="padding:7px 12px;text-align:right;font-family:'DM Mono',monospace;color:var(--text2)">${alt}</td></tr>`; });
+    dr+=_reCostExtraRows(a,n=>_reP(a,n),n=>eur? _reCZK(n*a.acq) : _reEUR(n/a.acq));
     const kpi = (label,val,sub,col) => `<div class="card" style="padding:14px"><div class="kpi-label">${label}</div><div class="kpi-value" style="font-size:18px${col?';color:'+col:''}">${val}</div>${sub?`<div style="font-size:10px;color:var(--text2)">${sub}</div>`:''}</div>`;
     panes += `<div class="re-pane" data-re="${a.id}" style="${act===a.id?'':'display:none'}">
       <h3 style="margin:0 0 4px">${a.name}</h3><p style="font-size:12px;color:var(--text2);margin:0 0 16px">${a.loc}${a.m2txt?' · '+a.m2txt:(a.m2?' · '+a.m2+' m²':'')}${a.share?' · part par famille':''} · taux d'achat ${a.acq} CZK/€</p>
       ${_reBandCards({P:(n=>_reP(a,n)), hideRental:!(a.hasRent2||a.hasRent3), initial:a.initial, total:a.total, capitalDue:null, rev:_rv, cost:_ct, net:_nt, est:est, pv:pvNat, initialSub:altI+' · taux achat', totalSub:altT+' · taux achat', estSub:altS+' · taux courant', pvSub:altPv+(eur?' · taux courant':'')})}
-      ${a.detTitle?`<h4 style="margin:14px 0 8px">${a.detTitle}</h4>`:''}
+      ${_reCostHead(a,a.detTitle||'Détail du coût')}
       <div class="card" style="padding:0;overflow:auto"><table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr style="background:var(--bg2);text-transform:uppercase;font-size:10px;color:var(--text2)"><th style="padding:8px 12px;text-align:left">Poste</th><th style="padding:8px 12px;text-align:right">Montant (${eur?'EUR':'CZK'})</th><th style="padding:8px 12px;text-align:right">${eur?'CZK (taux achat)':'EUR (taux achat)'}</th></tr></thead><tbody>${dr}</tbody><tfoot><tr style="border-top:2px solid var(--border2);font-weight:700"><td style="padding:8px 12px">TOTAL</td><td style="padding:8px 12px;text-align:right;font-family:'DM Mono',monospace">${_reP(a,detTot)}</td><td style="padding:8px 12px;text-align:right;font-family:'DM Mono',monospace;color:var(--text2)">${eur?_reCZK(detTot*a.acq):_reEUR(detTot/a.acq)}</td></tr></tfoot></table></div>
       ${a.hasRent2?_reRent2Table(a):''}
       ${a.hasRent3?_reRent3Table(a):''}
@@ -2039,6 +2072,7 @@ function renderPatrimoine(){
 
   // Immobilier (CZK)
   const RE = (typeof REAL_ESTATE!=='undefined') ? REAL_ESTATE : [];
+  if(typeof _reApplyTotals==='function') _reApplyTotals();
   let immoT='', immoEstCzk=0, immoCostCzk=0, immoDetteCzk=0;
   RE.forEach(a=>{
     const est = (typeof _reEst==='function') ? _reEst(a) : a.sellEst;
@@ -5694,6 +5728,7 @@ const GS_KEYS = [
   're_rental',
   're_rental2',
   're_rental3',
+  're_cost_extra',
   'ae_pnl_order',
   'div_proj_ov'
 ];
