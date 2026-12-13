@@ -1027,7 +1027,9 @@ function reFormModal(cfg){
   const inS="width:100%;box-sizing:border-box;padding:9px 12px;background:var(--bg3);border:1px solid var(--border2);border-radius:6px;color:var(--text);font-size:13px;outline:none";
   const lbS="font-size:11px;font-weight:600;color:var(--text2);text-transform:uppercase;letter-spacing:.5px;display:block;margin-bottom:5px";
   const esc=s=>String(s==null?'':s).replace(/"/g,'&quot;');
-  const fh=fld=>`<div${fld.full?' style="grid-column:1/-1"':''}><label style="${lbS}">${fld.label}</label><input id="rf_${fld.key}" type="${fld.type||'number'}" ${fld.step?`step="${fld.step}"`:''} value="${esc(fld.value)}" placeholder="${esc(fld.placeholder||'')}" oninput="window._reFormRecalc&&window._reFormRecalc()" style="${inS}"></div>`;
+  const fh=fld=>fld.type==='select'
+    ? `<div${fld.full?' style="grid-column:1/-1"':''}><label style="${lbS}">${fld.label}</label><select id="rf_${fld.key}" onchange="${fld.onchange||''};window._reFormRecalc&&window._reFormRecalc()" style="${inS}">${(fld.options||[]).map(o=>`<option value="${esc(o[0])}"${String(o[0])===String(fld.value)?' selected':''}>${o[1]}</option>`).join('')}</select></div>`
+    : `<div${fld.full?' style="grid-column:1/-1"':''}><label style="${lbS}">${fld.label}</label><input id="rf_${fld.key}" type="${fld.type||'number'}" ${fld.step?`step="${fld.step}"`:''} value="${esc(fld.value)}" placeholder="${esc(fld.placeholder||'')}" oninput="window._reFormRecalc&&window._reFormRecalc()" style="${inS}"></div>`;
   m.innerHTML=`<div style="background:var(--bg2);border:1px solid var(--border2);border-radius:12px;padding:26px 30px;width:520px;max-width:95vw;max-height:90vh;overflow:auto;box-shadow:0 24px 60px rgba(0,0,0,.5)">
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:20px"><h3 style="margin:0;font-size:16px;font-weight:700">${cfg.title}</h3><button onclick="document.getElementById('reFormModal').style.display='none'" style="background:none;border:none;color:var(--text2);font-size:20px;cursor:pointer">&times;</button></div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px">${cfg.fields.map(fh).join('')}</div>
@@ -1152,12 +1154,24 @@ function _reApplyTotals(){
     if(a.hasRent2){ a.income = _reRent2Rev(a.id); } if(a.hasRent3){ a.income = _reRent3Rev(a.id); }
   });
 }
-function reAddCost(id,i){ const a=REAL_ESTATE.find(x=>x.id===id); const arr=_reCostExtra(id); const cur=(i!=null)?arr[i]:null; const dev=_reCur(a)==='EUR'?'EUR':'Kč';
+// Saisie en Kč ou en EUR au choix ; conversion vers la devise du bien au taux CZK/€ indiqué (par défaut taux d'achat du bien).
+// Ligne stockée : { label, amt (devise du bien), d, oAmt (montant saisi), oCur ('CZK'|'EUR'), fx (CZK/€ utilisé) }
+function reAddCost(id,i){ const a=REAL_ESTATE.find(x=>x.id===id); const arr=_reCostExtra(id); const cur=(i!=null)?arr[i]:null;
+  const pCur=_reCur(a)==='EUR'?'EUR':'CZK';
+  const oCur=cur?(cur.oCur||pCur):pCur, oAmt=cur?(cur.oAmt!=null?cur.oAmt:cur.amt):'', fx=cur&&cur.fx?cur.fx:a.acq;
+  const conv=(v)=>{ const n=+v.amt, r=+v.fx; if(!(n>0||n<0)||!(r>0)) return null; return v.cur===pCur? n : (pCur==='EUR'? n/r : n*r); };
+  const fmt=(n,c)=>c==='EUR'?_reEUR(n):_reCZK(n);
   reFormModal({ title:(cur?'Modifier le coût — ':'Nouveau coût — ')+(a?a.name:id),
-    fields:[ {key:'label',label:'Poste',type:'text',value:cur?cur.label:'',placeholder:'ex: Climatisation, Travaux salle de bain',full:true}, {key:'amt',label:'Montant ('+dev+')',value:cur?cur.amt:'',step:'any'}, {key:'d',label:'Date (optionnel)',type:'text',value:cur?(cur.d||''):'',placeholder:'ex: 03/2026'} ],
+    fields:[ {key:'label',label:'Poste',type:'text',value:cur?cur.label:'',placeholder:'ex: Climatisation, Travaux salle de bain',full:true},
+      {key:'amt',label:'Montant',value:oAmt,step:'any'},
+      {key:'cur',label:'Devise',type:'select',value:oCur,options:[['CZK','Kč (CZK)'],['EUR','€ (EUR)']]},
+      {key:'fx',label:'Taux CZK/€',value:fx,step:'any'},
+      {key:'d',label:'Date (optionnel)',type:'text',value:cur?(cur.d||''):'',placeholder:'ex: 03/2026'} ],
+    compute:v=>{ const c=conv(v); if(c==null) return ''; const other=pCur==='EUR'?'CZK':'EUR', oth=other==='EUR'? (v.cur==='EUR'?+v.amt:(+v.amt)/(+v.fx)) : (v.cur==='CZK'?+v.amt:(+v.amt)*(+v.fx));
+      return 'Ajouté au coût total : <strong>'+fmt(c,pCur)+'</strong> <span style="color:var(--text2)">('+fmt(oth,other)+')</span>'+(v.cur!==pCur?' · conversion au taux de '+(+v.fx)+' CZK/€':''); },
     submitLabel:cur?'✓ Enregistrer':'✓ Ajouter le coût',
-    onSubmit:v=>{ if(!v.label||v.amt==null||isNaN(v.amt)){ alert('Renseigne le poste et le montant.'); return false; }
-      const row={label:String(v.label).trim(),amt:Math.round(v.amt*100)/100,d:(v.d||'').trim()};
+    onSubmit:v=>{ const c=conv(v); if(!v.label||c==null){ alert('Renseigne le poste, le montant et un taux valide.'); return false; }
+      const row={label:String(v.label).trim(),amt:Math.round(c*100)/100,d:(v.d||'').trim(),oAmt:Math.round(v.amt*100)/100,oCur:v.cur,fx:+v.fx};
       if(cur) arr[i]=row; else arr.push(row);
       _reSaveList('re_cost_extra',id,arr); renderImmo(); } });
 }
@@ -1165,7 +1179,7 @@ function reDelCost(id,i){ const arr=_reCostExtra(id); if(!arr[i]) return; if(!co
 // Lignes HTML des coûts ajoutés (3 colonnes : poste / montant / montant converti) + bouton d'ajout
 function _reCostExtraRows(a,fmtMain,fmtAlt){
   const mono="font-family:'DM Mono',monospace";
-  return _reCostExtra(a.id).map((x,i)=>`<tr style="border-bottom:1px solid var(--border)"><td style="padding:7px 12px">${String(x.label).replace(/</g,'&lt;')}${x.d?` <span style="font-size:10px;color:var(--text2)">· ${String(x.d).replace(/</g,'&lt;')}</span>`:''} <button onclick="reAddCost('${a.id}',${i})" title="Modifier" style="margin-left:6px;padding:1px 6px;background:var(--bg3);border:1px solid var(--border2);border-radius:4px;cursor:pointer;font-size:10px">✏️</button><button onclick="reDelCost('${a.id}',${i})" title="Supprimer" style="margin-left:4px;padding:1px 6px;background:var(--bg3);border:1px solid var(--border2);border-radius:4px;cursor:pointer;font-size:10px;color:#e06c6c">🗑</button></td><td style="padding:7px 12px;text-align:right;${mono}">${fmtMain(+x.amt||0)}</td><td style="padding:7px 12px;text-align:right;${mono};color:var(--text2)">${fmtAlt(+x.amt||0)}</td></tr>`).join('');
+  return _reCostExtra(a.id).map((x,i)=>`<tr style="border-bottom:1px solid var(--border)"><td style="padding:7px 12px">${String(x.label).replace(/</g,'&lt;')}${x.d?` <span style="font-size:10px;color:var(--text2)">· ${String(x.d).replace(/</g,'&lt;')}</span>`:''}${(x.oCur && x.oCur!==(_reCur(a)==='EUR'?'EUR':'CZK'))?` <span style="font-size:10px;color:var(--text2)">· saisi en ${x.oCur==='EUR'?'€':'Kč'}, taux ${x.fx} CZK/€</span>`:''} <button onclick="reAddCost('${a.id}',${i})" title="Modifier" style="margin-left:6px;padding:1px 6px;background:var(--bg3);border:1px solid var(--border2);border-radius:4px;cursor:pointer;font-size:10px">✏️</button><button onclick="reDelCost('${a.id}',${i})" title="Supprimer" style="margin-left:4px;padding:1px 6px;background:var(--bg3);border:1px solid var(--border2);border-radius:4px;cursor:pointer;font-size:10px;color:#e06c6c">🗑</button></td><td style="padding:7px 12px;text-align:right;${mono}">${fmtMain(+x.amt||0)}</td><td style="padding:7px 12px;text-align:right;${mono};color:var(--text2)">${(x.oCur && x.oCur!==(_reCur(a)==='EUR'?'EUR':'CZK'))?(x.oCur==='EUR'?_reEUR(+x.oAmt||0):_reCZK(+x.oAmt||0)):fmtAlt(+x.amt||0)}</td></tr>`).join('');
 }
 function _reCostHead(a,title){
   return `<div style="display:flex;justify-content:space-between;align-items:center;margin:14px 0 8px;flex-wrap:wrap;gap:8px"><h4 style="margin:0">${title}</h4><button onclick="reAddCost('${a.id}')" style="padding:6px 12px;border:1px solid var(--border2);border-radius:6px;background:var(--blue);color:#fff;cursor:pointer;font-size:12px;font-weight:600">+ Ajouter un coût</button></div>`;
