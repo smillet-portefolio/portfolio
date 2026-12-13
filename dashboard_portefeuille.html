@@ -1154,18 +1154,20 @@ function _reApplyTotals(){
     if(a.hasRent2){ a.income = _reRent2Rev(a.id); } if(a.hasRent3){ a.income = _reRent3Rev(a.id); }
   });
 }
-// Saisie en Kč ou en EUR au choix ; conversion vers la devise du bien au taux CZK/€ indiqué (par défaut taux d'achat du bien).
+// Saisie en Kč ou en EUR au choix ; conversion vers la devise du bien au taux CZK/€ indiqué (par défaut taux actuel).
 // Ligne stockée : { label, amt (devise du bien), d, oAmt (montant saisi), oCur ('CZK'|'EUR'), fx (CZK/€ utilisé) }
 function reAddCost(id,i){ const a=REAL_ESTATE.find(x=>x.id===id); const arr=_reCostExtra(id); const cur=(i!=null)?arr[i]:null;
   const pCur=_reCur(a)==='EUR'?'EUR':'CZK';
-  const oCur=cur?(cur.oCur||pCur):pCur, oAmt=cur?(cur.oAmt!=null?cur.oAmt:cur.amt):'', fx=cur&&cur.fx?cur.fx:a.acq;
+  // Taux par défaut = taux CZK/€ ACTUEL (CNB du dashboard) ; en modification, on garde le taux enregistré
+  const fxNow=(typeof _reFxNow==='function' && _reFxNow()>0)? Math.round(1000/_reFxNow())/1000 : a.acq;
+  const oCur=cur?(cur.oCur||pCur):pCur, oAmt=cur?(cur.oAmt!=null?cur.oAmt:cur.amt):'', fx=cur&&cur.fx?cur.fx:fxNow;
   const conv=(v)=>{ const n=+v.amt, r=+v.fx; if(!(n>0||n<0)||!(r>0)) return null; return v.cur===pCur? n : (pCur==='EUR'? n/r : n*r); };
   const fmt=(n,c)=>c==='EUR'?_reEUR(n):_reCZK(n);
   reFormModal({ title:(cur?'Modifier le coût — ':'Nouveau coût — ')+(a?a.name:id),
     fields:[ {key:'label',label:'Poste',type:'text',value:cur?cur.label:'',placeholder:'ex: Climatisation, Travaux salle de bain',full:true},
       {key:'amt',label:'Montant',value:oAmt,step:'any'},
       {key:'cur',label:'Devise',type:'select',value:oCur,options:[['CZK','Kč (CZK)'],['EUR','€ (EUR)']]},
-      {key:'fx',label:'Taux CZK/€',value:fx,step:'any'},
+      {key:'fx',label:cur?'Taux CZK/€ (enregistré)':'Taux CZK/€ (actuel)',value:fx,step:'any'},
       {key:'d',label:'Date (optionnel)',type:'text',value:cur?(cur.d||''):'',placeholder:'ex: 03/2026'} ],
     compute:v=>{ const c=conv(v); if(c==null) return ''; const other=pCur==='EUR'?'CZK':'EUR', oth=other==='EUR'? (v.cur==='EUR'?+v.amt:(+v.amt)/(+v.fx)) : (v.cur==='CZK'?+v.amt:(+v.amt)*(+v.fx));
       return 'Ajouté au coût total : <strong>'+fmt(c,pCur)+'</strong> <span style="color:var(--text2)">('+fmt(oth,other)+')</span>'+(v.cur!==pCur?' · conversion au taux de '+(+v.fx)+' CZK/€':''); },
