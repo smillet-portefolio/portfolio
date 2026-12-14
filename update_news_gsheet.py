@@ -179,8 +179,37 @@ def previous():
     print(json.dumps(out, ensure_ascii=False, indent=1))
 
 
+MIN_SEARCH_STOCK = 3   # recherches minimales par titre (champ "searches")
+MIN_SEARCH_THEME = 2   # recherches minimales par thème ETF
+
+
+def check_searches(data):
+    """Liste des titres / thèmes dont le champ "searches" compte trop peu de recherches."""
+    bad = []
+    for s in data.get("stocks", []):
+        n = len([q for q in (s.get("searches") or []) if str(q).strip()])
+        if n < MIN_SEARCH_STOCK: bad.append(f"titre {s.get('name') or s.get('ticker')} : {n}/{MIN_SEARCH_STOCK}")
+    for t in data.get("themes", []):
+        n = len([q for q in (t.get("searches") or []) if str(q).strip()])
+        if n < MIN_SEARCH_THEME: bad.append(f"thème {t.get('key')} : {n}/{MIN_SEARCH_THEME}")
+    return bad
+
+
 def write(path=None, data=None, merge=True):
     if data is None: data = json.load(open(path, encoding="utf-8"))
+    # Contrôle des recherches : refus de publier une édition bâclée. Seule la publication de secours du
+    # workflow (variable NEWS_FORCE=1, étape « Vérification ») peut passer outre.
+    bad = check_searches(data)
+    if bad and os.environ.get("NEWS_FORCE") != "1":
+        print("❌ PUBLICATION REFUSÉE : recherches insuffisantes (champ \"searches\") pour :")
+        for b in bad: print("   - " + b)
+        print(f"Fais les recherches manquantes (au moins {MIN_SEARCH_STOCK} par titre, {MIN_SEARCH_THEME} par thème), "
+              "ajoute-les dans \"searches\" avec les faits trouvés, réécris news_portefeuille.json puis relance --write.")
+        sys.exit(2)
+    if bad: print(f"⚠️ Publication de secours malgré {len(bad)} titre(s)/thème(s) incomplets")
+    # Les requêtes ne sont pas stockées dans le Sheet : seulement leur nombre
+    for x in data.get("stocks", []) + data.get("themes", []):
+        if "searches" in x: x["n_searches"] = len(x.pop("searches") or [])
     # Heure de l'édition toujours calculée ici (heure de Prague, été/hiver correct), jamais celle écrite par l'IA
     from zoneinfo import ZoneInfo
     data["generated_at"] = datetime.datetime.now(ZoneInfo("Europe/Prague")).isoformat(timespec="minutes")

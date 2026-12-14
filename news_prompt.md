@@ -5,6 +5,11 @@ RÈGLES D'EXÉCUTION (mode automatique : personne ne peut approuver une commande
 - Écris news_portefeuille.json DIRECTEMENT avec l'outil Write (contenu JSON complet rédigé par toi), puis publie-le avec `python update_news_gsheet.py --write news_portefeuille.json`.
 - Les recherches minimales décrites aux étapes 2 et 2 bis sont OBLIGATOIRES pour CHAQUE titre et CHAQUE thème : ne les abrège pas, même si cela prend du temps (tu disposes de plus d'une heure).
 - Ne termine JAMAIS sans avoir publié : en cas de difficulté, publie une édition avec ce que tu as trouvé plutôt que rien.
+- CONTRÔLE AUTOMATIQUE : pour chaque titre et chaque thème, note dans le champ "searches" la liste des requêtes WebSearch
+  que tu as RÉELLEMENT lancées (texte exact de la requête). Le script `--write` REFUSE de publier si un titre a moins de
+  3 recherches ou un thème moins de 2, et affiche ceux qui manquent : fais alors ces recherches, mets le fichier à jour et
+  relance `--write`. N'invente jamais une requête que tu n'as pas faite.
+- Travaille titre par titre, dans l'ordre de l'étape 1 : termine les recherches d'un titre avant de passer au suivant.
 
 1. Liste des titres suivis : exécute
    python update_news_gsheet.py --holdings
@@ -68,6 +73,7 @@ RÈGLES D'EXÉCUTION (mode automatique : personne ne peut approuver une commande
  "summary": "<2-3 phrases : les faits les plus importants pour les titres et ETF dont owner contient \"Seb\">",
  "summary_kids": "<2-3 phrases : les faits les plus importants pour les titres et ETF détenus par les enfants (owner = Estelle, Léandre ou Corentin)>",
  "stocks": [ {"name": "...", "ticker": "...", "kind": "action|crypto", "owner": [...repris de l'étape 1...],
+              "searches": ["<requête WebSearch 1 réellement lancée>", "<requête 2>", "<requête 3>", "..."],
               "items": [ {"sentiment": "pos|neg|neu", "text": "<1-2 phrases, chiffres précis>", "source": "<média>", "url": "<lien de l'article>", "date": "JJ/MM"} ],
               "pub": {"last": {"date": "AAAA-MM-JJ", "label": "<ex. CA T3 2026>"},
                       "next": {"date": "AAAA-MM-JJ", "label": "<ex. Résultats annuels 2026>", "status": "confirmée|estimée"}},
@@ -75,6 +81,7 @@ RÈGLES D'EXÉCUTION (mode automatique : personne ne peut approuver une commande
                         "pay_date": "AAAA-MM-JJ ou null", "status": "déclaré|proposé", "label": "<ex. solde 2026>",
                         "source": "<média ou société>", "url": "<lien>"} ] } ],
  "themes": [ {"key": "...", "label": "...", "etfs": [...repris tels quels de l'étape 2 bis...],
+              "searches": ["<requête sur le marché / thème, en anglais>", "<requête en français>", "<requêtes par ETF…>"],
               "items": [ {"sentiment": "pos|neg|neu", "text": "...", "source": "...", "url": "...", "date": "JJ/MM"} ],
               "fund_events": [ {"etf": "<nom de l'ETF>", "text": "<événement propre au fonds>", "source": "...", "url": "...", "date": "JJ/MM"} ] } ],
  "agenda": [ {"date": "JJ/MM", "text": "<événement de MARCHÉ à venir dans les 15 prochains jours : banques centrales (Fed, BCE…), élections, notations souveraines, chiffres macro, OPEP…>"} ]
