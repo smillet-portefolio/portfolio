@@ -785,6 +785,10 @@
       <div style="margin-bottom:14px">
         <button onclick="gsForceReloadETFComp()" title="Forcer un rechargement des compositions depuis Google Sheets (ignore le cache de session)"
           style="padding:7px 14px;background:#7c3aed;color:#fff;border:none;border-radius:6px;font-size:12px;cursor:pointer;font-weight:600">🔄 Recharger depuis Google Sheets</button>
+        <button onclick="document.getElementById('etfXlsxInput').click()" title="Choisir repartition_ETFs.xlsx (onglets by country / by sector / TOP 10 position) et l'envoyer dans Google Sheets"
+          style="padding:7px 14px;background:#2563eb;color:#fff;border:none;border-radius:6px;font-size:12px;cursor:pointer;font-weight:600;margin-left:6px">📂 Importer repartition_ETFs.xlsx</button>
+        <input type="file" id="etfXlsxInput" accept=".xlsx,.xlsm,.xls" style="display:none" onchange="etfXlsxUpload(this.files[0]);this.value=''">
+        <span id="etfUpMsg" style="font-size:12px;margin-left:10px;color:var(--text2)"></span>
       </div>
       <div class="sub-tabs" style="margin-bottom:14px">
         <button class="sub-tab active" onclick="swCompTab('comp_geo',this)" id="btn_comp_geo">Géographie</button>
@@ -6570,10 +6574,11 @@ async function gsLoadETFComp() {
       { const _iso = row['ISIN'] || row['isin']; if (_iso && typeof ETF_ISIN_MAP!=='undefined' && ETF_ISIN_MAP[_iso]) ticker = ETF_ISIN_MAP[_iso]; }
       if (!ticker || !/^[A-Z0-9.]+$/.test(ticker)) return;
       const all = Object.entries(row)
-        .filter(([k,v]) => !GEO_SKIP.has(k) && v != null && v !== '' && parseFloat(String(v).replace(",",".")) > 0)
+        .filter(([k,v]) => !GEO_SKIP.has(k) && !_etfIsMetaCol(k) && v != null && v !== '' && parseFloat(String(v).replace(",",".")) > 0)
         .map(([k,v]) => [k === 'others' ? 'Autres pays' : k, Math.round(parseFloat(String(v).replace(",","."))*1000)/10])
         .sort((a,b) => b[1]-a[1]);
       if (!result[ticker]) result[ticker] = {};
+      Object.assign(result[ticker], _etfMetaFromRow(row));
       result[ticker].geoAll = all;
       result[ticker].geo    = all.filter(([l]) => l !== 'Autres pays').slice(0,3);
     });
@@ -6583,7 +6588,7 @@ async function gsLoadETFComp() {
       { const _iso = row['ISIN'] || row['isin']; if (_iso && typeof ETF_ISIN_MAP!=='undefined' && ETF_ISIN_MAP[_iso]) ticker = ETF_ISIN_MAP[_iso]; }
       if (!ticker || !/^[A-Z0-9.]+$/.test(ticker)) return;
       const all = Object.entries(row)
-        .filter(([k,v]) => !SEC_SKIP.has(k) && v != null && v !== '' && parseFloat(String(v).replace(",",".")) > 0)
+        .filter(([k,v]) => !SEC_SKIP.has(k) && !_etfIsMetaCol(k) && v != null && v !== '' && parseFloat(String(v).replace(",",".")) > 0)
         .map(([k,v]) => [k === 'Others' ? 'Autres' : (SECTOR_FR[k] || k), Math.round(parseFloat(String(v).replace(",","."))*1000)/10])
         .sort((a,b) => b[1]-a[1]);
       if (!result[ticker]) result[ticker] = {};
@@ -6623,6 +6628,7 @@ async function gsLoadETFComp() {
     renderETFFiches();
     renderCompTables();
     renderETFGeoTables();
+    try { renderETFValues(); } catch(e){}
     // Re-render après délai pour s'assurer que _compValMap est à jour
     setTimeout(() => {
       renderCompTables();
@@ -6660,6 +6666,85 @@ async function gsLoadETFComp() {
   }
 }
 
+
+// ── Import de repartition_ETFs.xlsx depuis le dashboard → onglets ETF_* du Sheet ──
+// Équivalent navigateur de upload_etf_to_gsheet.py (mêmes onglets, même format).
+function _etfXlsxTables(wb){
+  const need = ['by country','by sector','TOP 10 position'];
+  const miss = need.filter(n => !wb.Sheets[n]);
+  if (miss.length) throw new Error('onglet(s) manquant(s) dans le fichier : ' + miss.join(', '));
+  const cell = v => v == null ? '' : (typeof v === 'number' ? String(Math.round(v*1e6)/1e6) : String(v).trim());
+  const tab = (name, filterTicker) => {
+    const aoa = XLSX.utils.sheet_to_json(wb.Sheets[name], { header:1, defval:null, raw:true, blankrows:false });
+    if (!aoa.length) return [];
+    const head = aoa[0].map((h,i) => (h == null || String(h).trim() === '') ? (i === 0 && !filterTicker ? 'position' : '') : String(h).trim());
+    let last = head.length; while (last > 0 && !head[last-1]) last--;
+    let body = aoa.slice(1);
+    if (filterTicker) {
+      const ti = head.indexOf('ticker');
+      if (ti < 0) throw new Error('colonne "ticker" absente de l\'onglet ' + name);
+      body = body.filter(r => r[ti] != null && /^[A-Z0-9.]+$/.test(String(r[ti]).trim()));
+    } else {
+      body = body.filter(r => r[0] != null && String(r[0]).trim() !== '');
+    }
+    return [head.slice(0,last)].concat(body.map(r => { const o=[]; for (let i=0;i<last;i++) o.push(cell(r[i])); return o; }));
+  };
+  return { ETF_Country: tab('by country', true), ETF_Sector: tab('by sector', true), ETF_Top10: tab('TOP 10 position', false) };
+}
+
+async function etfXlsxUpload(file){
+  if (!file) return;
+  const msg = document.getElementById('etfUpMsg');
+  const say = (h, c) => { if (msg) msg.innerHTML = `<span style="color:${c||'var(--text2)'}">${h}</span>`; };
+  try {
+    say('⏳ Lecture du fichier…', '#60a5fa');
+    const wb = XLSX.read(await file.arrayBuffer(), { type:'array' });
+    const T = _etfXlsxTables(wb);
+    const nC = T.ETF_Country.length-1, nS = T.ETF_Sector.length-1, nP = Math.max(0,(T.ETF_Top10[0]||[]).length-1);
+    if (nC < 1 && nS < 1) throw new Error('aucune ligne ETF valide (colonne ticker vide ?)');
+    const resume = `${file.name} : ${nC} ETF (pays), ${nS} ETF (secteurs), ${nP} ETF (top positions)`;
+
+    if (!_gsToken) {
+      // Hors connexion : application locale uniquement (pas de synchro Sheet)
+      if (!confirm(resume + '\n\nTu n\'es pas connecté à Google Sheets : la composition sera appliquée sur CET appareil seulement. Continuer ?')) { say(''); return; }
+      importETFComposition(file);
+      say('⚠️ Appliqué localement seulement — connecte-toi puis réimporte pour mettre à jour le Sheet', '#f59e0b');
+      return;
+    }
+    if (!confirm(resume + '\n\nRemplacer les onglets ETF_Country, ETF_Sector et ETF_Top10 du Google Sheet par ce fichier ?')) { say(''); return; }
+
+    say('⏳ Envoi vers Google Sheets…', '#60a5fa');
+    const meta = await gsRequest('GET', '?fields=sheets.properties.title');
+    const have = new Set((meta.sheets||[]).map(s => s.properties.title));
+    const tabs = ['ETF_Country','ETF_Sector','ETF_Top10'];
+    const add = tabs.filter(t => !have.has(t));
+    if (add.length) await gsRequest('POST', ':batchUpdate', { requests: add.map(t => ({ addSheet:{ properties:{ title:t } } })) });
+
+    // Sauvegarde des anciens onglets (localStorage) avant écrasement
+    try {
+      const old = {};
+      for (const t of tabs.filter(t => have.has(t))) { const r = await gsRequest('GET', '/values/' + t + '!A:ZZ'); old[t] = r.values || []; }
+      localStorage.setItem('etf_comp_sheet_backup', JSON.stringify({ at: new Date().toISOString(), tabs: old }));
+    } catch(e) { console.warn('backup ETF tabs:', e.message); }
+
+    for (const t of tabs) {
+      await gsRequest('POST', '/values/' + t + '!A:ZZ:clear', {});
+      if (T[t].length) await gsRequest('PUT', '/values/' + t + '!A1?valueInputOption=RAW', { values: T[t] });
+    }
+
+    // Recharger depuis le Sheet (même chemin que sur les autres appareils)
+    window._etfCompSessionLoaded = false;
+    await gsLoadETFComp();
+    try { renderLTChart('all'); renderEffChart(); } catch(e){}
+    try { if (document.getElementById('geo')?.classList.contains('active')) renderGeoCharts(); } catch(e){}
+    try { if (document.getElementById('sect')?.classList.contains('active')) renderSectCharts(); } catch(e){}
+    const fmt = new Date().toLocaleString('fr',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'});
+    say(`✅ ${resume} — envoyé dans Google Sheets le ${fmt}`, '#4caf82');
+  } catch(e) {
+    console.error('etfXlsxUpload', e);
+    say('❌ Erreur : ' + (e.message || e), '#e06c6c');
+  }
+}
 
 // ══════════════════════════════════════════════════════════════════════════════
 // ÉVOLUTION QUOTIDIENNE DU PORTEFEUILLE
@@ -12175,7 +12260,7 @@ const ETF_LABELS = {
   'LSMC.DE':'Amundi Semis','MTPI.PA':'iShares ex-China',
   'Q8Y0.DE':'iShares Clean Energy Tr.','MWRE.DE':'Amundi Core World',
   'XDWH.DE':'MSCI World Health Care',
-  'GRE.PA':'MSCI Greece','LEER.DE':'Europe Est ex Russie',
+  'GRE.PA':'MSCI Greece','LEER.DE':'Europe Est ex Russie','LYP6.DE':'Stoxx Europe 600',
   'XMBR.DE':'MSCI Brazil',
 };
 const ETF_META = {
@@ -12209,6 +12294,8 @@ const ETF_META = {
     geo:[['🇺🇸 États-Unis',40.1],['🇯🇵 Japon',9.4],['🇬🇧 Royaume-Uni',6.9]],
     sectors:[['Finance',30.4],['Industrie',12.3],['Santé',11.2]],
     positions:[['Exxon Mobil Corp.',1.8],['JPMorgan Chase & Co.',1.8],['Johnson & Johnson',1.5]] },
+  'LYP6.DE': { name:'Amundi Core Stoxx Europe 600',  short:'LYP6', ter:0.07, index:'STOXX Europe 600 (≈ 600 titres)', type:'Cœur Europe', badge:'badge-blue',
+    geo:[], sectors:[], positions:[] },   // TER 0,07 % vérifié justETF 14/12/2026 (capitalisant, réplication physique)
   'D5BI.DE': { name:'Xtrackers MSCI Mexico',        short:'D5BI', ter:0.40, index:'MSCI Mexico',                  type:'Pays',         badge:'badge-amber',
     geo:[['🇲🇽 Mexique',89.2]],
     sectors:[['Conso. disc.',28.3],['Matériaux',27.2],['Finance',14.8]],
@@ -12261,7 +12348,7 @@ const ETF_ISIN_MAP = {
   'FR0010405431':'GRE.PA','LU1900066462':'LEER.DE',
   'LU0292109344':'XMBR.DE',
   'IE000BI8OT95':'MWRE.DE','IE000U58J0M1':'Q8Y0.DE',   // vérifié justETF 07/10/2026 (étaient inversés)
-  'IE00B60SX394':'SC0J.DE',
+  'IE00B60SX394':'SC0J.DE','LU0908500753':'LYP6.DE',
 };
 
 // Detection DYNAMIQUE : tout titre du portefeuille marque typeInv='ETF' est
@@ -12348,13 +12435,14 @@ function importETFComposition(file) {
         if (!ticker) return;
         const GEO_SKIP = new Set(['Nom','ISIN','ticker']);
         const all = Object.entries(row)
-          .filter(([k,v]) => !GEO_SKIP.has(k) && v != null && parseFloat(String(v).replace(",",".")) > 0)
+          .filter(([k,v]) => !GEO_SKIP.has(k) && !_etfIsMetaCol(k) && v != null && parseFloat(String(v).replace(",",".")) > 0)
           .map(([k,v]) => {
             const label = k === 'others' ? 'Autres pays' : k;
             return [label, Math.round(parseFloat(String(v).replace(",","."))*1000)/10];
           })
           .sort((a,b) => b[1]-a[1]);
         if (!result[ticker]) result[ticker] = {};
+        Object.assign(result[ticker], _etfMetaFromRow(row));
         result[ticker].geoAll = all;
         result[ticker].geo    = all.filter(([l]) => l !== 'Autres pays').slice(0,3);
       });
@@ -12408,6 +12496,7 @@ function importETFComposition(file) {
       renderETFFiches();
       renderCompTables();
       renderETFGeoTables();
+      try { renderETFValues(); } catch(e){}
       // Rafraîchir le look-through si l'onglet est visible
       renderLTChart('all');
       if (document.getElementById('pos_eff')?.classList.contains('active')) renderEffChart();
@@ -12427,9 +12516,39 @@ function importETFComposition(file) {
   reader.readAsArrayBuffer(file);
 }
 
+// Colonnes facultatives TER / Indice / Type de l'onglet "by country" (repartition_ETFs.xlsx).
+// Elles ne sont PAS des pays : à exclure du calcul géographique.
+function _etfIsMetaCol(k){ return /^(ter|indice|index|type|ticker alternatif)$/i.test(String(k||'').trim()); }
+function _etfMetaFromRow(row){
+  const out = {};
+  Object.entries(row||{}).forEach(([k,v]) => {
+    const key = String(k||'').trim().toLowerCase();
+    if (v == null || String(v).trim() === '') return;
+    if (key === 'ter') {
+      const s = String(v).replace(/\s/g,'').replace(',','.');
+      let n = parseFloat(s.replace('%',''));
+      if (isNaN(n)) return;
+      if (s.indexOf('%') < 0 && n < 0.02) n = n * 100;   // 0.0007 (format % Excel) -> 0.07 %
+      out.ter = Math.round(n*1000)/1000;
+    } else if (key === 'indice' || key === 'index') out.index = String(v).trim();
+    else if (key === 'type') out.type = String(v).trim();
+  });
+  return out;
+}
+const _ETF_TYPE_BADGE = { 'cœur large':'badge-blue','coeur large':'badge-blue','cœur usa':'badge-blue','cœur europe':'badge-blue','coeur europe':'badge-blue',
+  'émergents':'badge-purple','emergents':'badge-purple','dividendes':'badge-green','pays':'badge-amber','thématique':'badge-amber','thematique':'badge-amber',
+  'risqué':'badge-red','risque':'badge-red','complément':'','complement':'' };
+
 function applyETFCompositionOverride() {
   Object.entries(ETF_COMP_OVERRIDE).forEach(([ticker, data]) => {
     if (!ETF_META[ticker]) return;
+    if (data.ter != null) ETF_META[ticker].ter = data.ter;
+    if (data.index)       ETF_META[ticker].index = data.index;
+    if (data.type) {
+      ETF_META[ticker].type = data.type;
+      const b = _ETF_TYPE_BADGE[data.type.toLowerCase()];
+      if (b !== undefined) ETF_META[ticker].badge = b;
+    }
     if (data.geo)       ETF_META[ticker].geo       = data.geo;
     if (data.sectors)   ETF_META[ticker].sectors   = data.sectors;
     if (data.positions) ETF_META[ticker].positions = data.positions;
