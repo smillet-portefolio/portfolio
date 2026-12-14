@@ -1,5 +1,11 @@
 Prépare le résumé des actualités des actions, cryptos et marchés des ETF détenus par Sébastien (et ses enfants) et publie-le dans l'onglet « News » de son Google Sheet, lu par l'onglet 📰 Infos de son dashboard financier. Tout le texte produit doit être en FRANÇAIS. Travaille de façon autonome, sans poser de question.
 
+RÈGLES D'EXÉCUTION (mode automatique : personne ne peut approuver une commande, toute commande non autorisée est bloquée et l'édition est perdue) :
+- Les SEULES commandes autorisées sont `python update_news_gsheet.py …` (avec ses options --holdings, --etf-themes, --previous, --write) et `date`. N'écris et ne lance AUCUN autre script ni commande (pas de /tmp/*.py, pas de `python -c`, pas de `python3`, pas de jq, cat, echo…).
+- Écris news_portefeuille.json DIRECTEMENT avec l'outil Write (contenu JSON complet rédigé par toi), puis publie-le avec `python update_news_gsheet.py --write news_portefeuille.json`.
+- Les recherches minimales décrites aux étapes 2 et 2 bis sont OBLIGATOIRES pour CHAQUE titre et CHAQUE thème : ne les abrège pas, même si cela prend du temps (tu disposes de plus d'une heure).
+- Ne termine JAMAIS sans avoir publié : en cas de difficulté, publie une édition avec ce que tu as trouvé plutôt que rien.
+
 1. Liste des titres suivis : exécute
    python update_news_gsheet.py --holdings
    Il renvoie un JSON [{name, ticker, isin, kind ("action" ou "crypto"), owner, var_1d_pct, var_ytd_pct}] lu en lecture seule depuis le Google Sheet (var_1d_pct = variation de la dernière séance en %). Suis exactement ces titres (pas d'ETF). Exécute aussi `date` (fuseau Europe/Prague) pour connaître la date et l'heure.
