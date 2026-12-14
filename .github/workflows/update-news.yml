@@ -73,7 +73,9 @@ jobs:
 
       - name: Install Claude Code
         if: steps.guard.outputs.proceed == 'true'
-        run: npm install -g @anthropic-ai/claude-code
+        # Version figée : la 2.1.346 (11/12/2026) écrivait un script /tmp/gen.py bloqué par --allowedTools
+        # -> aucune édition le 14/12. Remettre @latest seulement après un test manuel (Run workflow).
+        run: npm install -g @anthropic-ai/claude-code@2.1.345
 
       - name: Résumé des actualités (Claude Code, abonnement) → onglet News
         if: steps.guard.outputs.proceed == 'true'
