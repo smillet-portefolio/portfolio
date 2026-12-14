@@ -88,6 +88,7 @@ jobs:
           TZ: Europe/Prague
         run: |
           claude -p "$(cat news_prompt.md)" \
+            --model opus \
             --allowedTools "WebSearch" "WebFetch" "Read" "Write" "Bash(python update_news_gsheet.py:*)" "Bash(date:*)" \
             --max-turns 500
 
@@ -100,8 +101,8 @@ jobs:
           # Publication de secours : Claude a préparé le fichier mais ne l'a pas publié -> on le publie ici
           if ! python update_news_gsheet.py --check-since "${{ steps.guard.outputs.start }}"; then
             if test -s news_portefeuille.json; then
-              echo "Publication de secours de news_portefeuille.json"
-              python update_news_gsheet.py --write news_portefeuille.json
+              echo "Publication de secours de news_portefeuille.json (sans contrôle du nombre de recherches)"
+              NEWS_FORCE=1 python update_news_gsheet.py --write news_portefeuille.json
             fi
           fi
           # échoue (croix rouge) si l'onglet News n'a toujours pas reçu la nouvelle édition
