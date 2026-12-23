@@ -1,32 +1,39 @@
 #!/usr/bin/env python3
 """
-update_brokers_gsheet.py — relevé quotidien IBKR (Flex Web Service, lecture seule) -> onglet « Brokers »
+update_brokers_gsheet.py — relevé quotidien IBKR (Flex Web Service) et Trading 212 (API) -> onglet « Brokers »
 
   python update_brokers_gsheet.py                          télécharge le relevé, compare, écrit l'onglet Brokers
-  python update_brokers_gsheet.py --file releve.xml --dry-run   test local : affiche le résultat, n'écrit rien
+  python update_brokers_gsheet.py --file releve.xml --dry-run   test local IBKR : affiche le résultat, n'écrit rien
   python update_brokers_gsheet.py --init                   crée l'onglet Brokers (en-têtes seulement)
 
-Variables d'environnement (secrets GitHub) : IBKR_FLEX_TOKEN, IBKR_FLEX_QUERY_ID, GOOGLE_SERVICE_ACCOUNT
+Variables d'environnement (secrets GitHub) : IBKR_FLEX_TOKEN, IBKR_FLEX_QUERY_ID, T212_API_KEY, T212_API_SECRET,
+GOOGLE_SERVICE_ACCOUNT
 
+- Lecture seule chez les courtiers : le script n'appelle aucune fonction de passage d'ordre.
+- Si un courtier échoue, l'autre est mis à jour ; les dernières lignes connues du premier sont conservées.
 - N'écrit QUE dans l'onglet « Brokers » : l'onglet Data (tes saisies) est seulement lu.
 - Dépôt GitHub public : hors --dry-run, le script n'affiche ni position, ni montant, ni numéro de compte, ni jeton.
 """
-import argparse, datetime as dt, json, os, sys, time
-import urllib.parse, urllib.request
+import argparse, base64, datetime as dt, json, os, sys, time
+import urllib.error, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
 from collections import defaultdict
 
 sys.stdout.reconfigure(encoding="utf-8")
 SA = r"C:\Users\smill\OneDrive\Documents\banque\bourse\service_account.json"
 SHEET_ID = "15w4s6chCytFKmPSpGXeYQ9fiJEVD_T5U9671Q0chn_Q"
-TAB, BROKER = "Brokers", "IBKR"
+TAB = "Brokers"
+T212, T212_HOST = "TRADING 212", "https://live.trading212.com"
 FLEX = "https://ndcdyn.interactivebrokers.com/AccountManagement/FlexWebService/"
 RETRY = {"1001", "1003", "1004", "1005", "1006", "1007", "1008", "1009", "1017", "1018", "1019", "1021"}  # temporaires
 HEAD = ["Courtier", "Type", "Statut", "Titre", "Ticker", "ISIN", "Date", "Dashboard", "Courtier (relevé)", "Écart",
         "Devise", "Commentaire"]
 OK, DIFF, NO_DASH, NO_BRK, NA = "OK", "ÉCART", "ABSENT DU DASHBOARD", "ABSENT CHEZ LE COURTIER", "NON VÉRIFIÉ"
+INFO = "INFO"
 QTY_TOL, CASH_TOL, DAYS = 0.001, 0.05, 7
 PX_TOL_EUR, PX_TOL_FX = 0.01, 0.03   # cours : 1 % ; 3 % hors euro (cours du dashboard relevé à 18h, avant la clôture US)
+PX_TOL_LIVE = 0.02                   # Trading 212 : cours actuel, relevé à une autre heure que celui du dashboard
+PX_TOL_ISIN = {"CNE100006WS8": 0.02} # CATL : cotation de Vienne peu échangée
 
 
 class FlexError(Exception):
@@ -54,10 +61,24 @@ def read_dashboard():
              "cash_data": "{}"}.items()}
 
 
-def read_prices(date):
-    """Cours en EUR enregistrés par le dashboard à cette date (onglet Historique_Prix) : {ticker: cours}"""
+def read_prices(date=None):
+    """Cours en EUR du dashboard (Historique_Prix) : à cette date, ou le dernier connu si date=None. {ticker: cours}"""
     rows = svc().values().get(spreadsheetId=SHEET_ID, range="Historique_Prix!A:C").execute().get("values", [])
-    return {r[1]: num(r[2]) for r in rows if len(r) >= 3 and r[0] == date and num(r[2]) > 0}
+    ok = [r for r in rows if len(r) >= 3 and gap(r[0], r[0]) == 0 and num(r[2]) > 0 and (date is None or r[0] == date)]
+    return {r[1]: num(r[2]) for r in sorted(ok, key=lambda r: r[0])}
+
+
+def read_rates():
+    """Valeur en EUR d'une unité de chaque devise (taux du dashboard, onglet Prices)"""
+    rows = svc().values().get(spreadsheetId=SHEET_ID, range="Prices!A:C", valueRenderOption="UNFORMATTED_VALUE").execute().get("values", [])
+    czk = {str(r[0])[:3]: num(r[2]) for r in rows if len(r) >= 3 and str(r[0]).endswith("/CZK") and num(r[2]) > 0}
+    if not czk.get("EUR"): raise FlexError("taux EUR/CZK introuvable dans l'onglet Prices")
+    return {"EUR": 1.0, "CZK": 1 / czk["EUR"], **{c: v / czk["EUR"] for c, v in czk.items() if c != "EUR"}}
+
+
+def read_tab():
+    try: return svc().values().get(spreadsheetId=SHEET_ID, range=f"{TAB}!A:L", valueRenderOption="UNFORMATTED_VALUE").execute().get("values", [])
+    except Exception: return []                             # l'onglet n'existe pas encore
 
 
 def write_tab(values):
@@ -161,14 +182,116 @@ def parse(root):
             e["tax" if typ == "Withholding Tax" else "brut"] += num(c.get("amount"))
         elif typ.startswith("Deposits"):
             deps.append({"date": d, "cur": c.get("currency"), "amt": num(c.get("amount"))})
-    return {"start": start, "end": end, "missing": missing, "pos": pos, "cash": dict(cash), "trades": trades,
+    return {"broker": "IBKR", "start": start, "end": end, "missing": missing, "pos": pos, "cash": dict(cash), "trades": trades,
             "rate": rate, "divs": divs, "deps": deps}
+
+
+# ── Trading 212 (API publique, lecture seule) ────────────────────────────────
+class ScopeError(FlexError):
+    pass
+
+
+def t212_get(path, auth, tries=4):
+    """Lecture (GET) d'une adresse de l'API. Aucun contenu de réponse n'est affiché en cas d'erreur."""
+    last = ""
+    for i in range(tries):
+        wait = 10
+        try:
+            req = urllib.request.Request(T212_HOST + path, headers={"Authorization": auth, "User-Agent": "Python/3.12"})
+            with urllib.request.urlopen(req, timeout=60) as r: return json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            if e.code == 401: raise FlexError("Trading 212 refuse la clé (401) : clé ou code secret incorrect, clé supprimée, ou accès limité à certaines adresses IP") from None
+            if e.code == 403: raise ScopeError("autorisation manquante sur la clé Trading 212 (403)") from None
+            last = f"erreur {e.code}"
+            if e.code == 429: wait = min(60, max(5, num(e.headers.get("x-ratelimit-reset")) - time.time() + 1))
+            elif e.code < 500: break
+        except Exception as e:
+            last = type(e).__name__
+        if i < tries - 1: time.sleep(wait)
+    raise FlexError(f"Trading 212 ne répond pas correctement ({last})")
+
+
+def t212_day(v):
+    from zoneinfo import ZoneInfo
+    try: return dt.datetime.fromisoformat(str(v).replace("Z", "+00:00")).astimezone(ZoneInfo("Europe/Prague")).date().isoformat()
+    except ValueError: return day(v)
+
+
+def t212_history(path, auth, start, date_of, pause=3.2):
+    """Toutes les pages (50 lignes) jusqu'à la date de début"""
+    base, out = path, []
+    path += "?limit=50"
+    for n in range(60):
+        if n: time.sleep(pause)
+        page = t212_get(path, auth)
+        items = page.get("items") or []
+        out += [x for x in items if date_of(x) >= start]
+        nxt = page.get("nextPagePath")
+        if not nxt or not items or max(date_of(x) for x in items) < start: return out
+        path = nxt if nxt.startswith("/api/") else "/api/v0" + nxt if nxt.startswith("/equity/") else base + "?" + nxt.lstrip("?")
+    raise FlexError("historique Trading 212 trop long")
+
+
+def t212_download(key, secret, start):
+    auth = "Basic " + base64.b64encode(f"{key}:{secret}".encode()).decode()
+    odate = lambda x: t212_day((x.get("fill") or {}).get("filledAt") or (x.get("order") or {}).get("createdAt"))
+    raw, denied = {}, []
+    for name, get in (("Cash Report", lambda: t212_get("/api/v0/equity/account/summary", auth)),
+                      ("Open Positions", lambda: t212_get("/api/v0/equity/positions", auth)),
+                      ("Trades", lambda: t212_history("/api/v0/equity/history/orders", auth, start, odate)),
+                      ("Dividends", lambda: t212_history("/api/v0/equity/history/dividends", auth, start, lambda x: t212_day(x.get("paidOn")))),
+                      ("Transactions", lambda: t212_history("/api/v0/equity/history/transactions", auth, start, lambda x: t212_day(x.get("dateTime"))))):
+        try: raw[name] = get()
+        except ScopeError: denied.append(name)
+    if not raw: raise FlexError("la clé Trading 212 n'a aucune autorisation de lecture")
+    return raw, denied
+
+
+def t212_parse(raw, denied, start, end, rates):
+    norm = lambda c, v: ("GBP", v / 100) if c in ("GBX", "GBp") else (c, v)      # Londres cote en pence
+    b = {"broker": T212, "live": True, "start": start, "end": end, "missing": denied, "pos": {}, "cash": {}, "trades": {},
+         "rate": rates, "divs": {}, "deps": [], "other": defaultdict(float)}
+    for p in raw.get("Open Positions") or []:
+        i = p.get("instrument") or {}
+        c, px = norm(i.get("currency"), num(p.get("currentPrice")))
+        b["pos"][(i.get("isin") or i.get("ticker") or "").upper()] = {
+            "name": i.get("name"), "sym": i.get("ticker"), "isin": i.get("isin") or "", "cur": c, "qty": num(p.get("quantity")),
+            "px": px, "eur": px * rates[c] if c in rates else None}
+    s = raw.get("Cash Report")
+    if s:
+        c = s.get("cash") or {}
+        b["total"] = (s.get("currency"), sum(num(c.get(k)) for k in ("availableToTrade", "inPies", "reservedForOrders")))
+    for x in raw.get("Trades") or []:
+        o, f = x.get("order") or {}, x.get("fill") or {}
+        q, i = num(f.get("quantity")), o.get("instrument") or {}
+        if not q or any(w in str(f.get("type")).upper() for w in ("SPLIT", "DISTRIBUTION")): continue
+        cur, px = norm(i.get("currency") or o.get("currency"), num(f.get("price")))
+        w = f.get("walletImpact") or {}
+        k = ((i.get("isin") or o.get("ticker") or "").upper(), t212_day(f.get("filledAt")),
+             "Vente" if o.get("side") == "SELL" or q < 0 else "Achat")
+        e = b["trades"].setdefault(k, {"name": i.get("name"), "sym": o.get("ticker"), "isin": i.get("isin") or "", "cur": cur,
+                                       "qty": 0.0, "amt": 0.0, "comm": 0.0, "ccur": w.get("currency")})
+        e["qty"] += abs(q); e["amt"] += abs(q) * px; e["comm"] += sum(abs(num(t.get("quantity"))) for t in w.get("taxes") or [])
+    for x in raw.get("Dividends") or []:
+        i = x.get("instrument") or {}
+        eur = num(x.get("amountInEuro")) or num(x.get("amount")) * rates.get(x.get("currency"), 0)
+        e = b["divs"].setdefault(((i.get("isin") or x.get("ticker") or "").upper(), t212_day(x.get("paidOn")), "EUR"),
+                                 {"name": i.get("name"), "sym": x.get("ticker"), "isin": i.get("isin") or "", "brut": 0.0, "tax": 0.0, "note": ""})
+        e["brut"] += eur
+        e["note"] = f"montant reçu ; brut annoncé {num(x.get('grossAmountPerShare')) * num(x.get('quantity')):.2f} {x.get('tickerCurrency') or i.get('currency') or ''}".strip()
+    for x in raw.get("Transactions") or []:
+        typ, a = str(x.get("type")), num(x.get("amount"))
+        if typ in ("DEPOSIT", "WITHDRAW", "TRANSFER"):
+            b["deps"].append({"date": t212_day(x.get("dateTime")), "cur": x.get("currency"), "amt": -abs(a) if typ == "WITHDRAW" else a})
+        else: b["other"][("Intérêts" if "INTEREST" in typ else "Frais" if typ == "FEE" else typ, x.get("currency"))] += a
+    return b
 
 
 # ── Comparaison avec le dashboard ────────────────────────────────────────────
 def compare(b, d, prices):
-    start, end, out = b["start"], b["end"], []
-    mine = lambda x: str(x.get("broker") or "").strip().upper() == BROKER
+    start, end, out, broker, live = b["start"], b["end"], [], b["broker"], b.get("live")
+    same = lambda x, y: abs(x - y) <= max(1e-6, min(QTY_TOL, 0.005 * abs(y)))    # achats fractionnés : tolérance relative
+    mine = lambda x: str(x.get("broker") or "").strip().upper() == broker
     key = lambda x: (x.get("isin") or x.get("ticker") or "").upper()
     within = lambda x: bool(x) and start <= x <= end
     rows = [r for r in d["book2_all_rows"] if mine(r)]
@@ -179,7 +302,7 @@ def compare(b, d, prices):
         n = names.get(k, (None, None)); src = src or {}
         r = lambda v: "" if v is None else round(v, nd)
         delta = round((dash or 0) - (brk or 0), nd)
-        out.append([BROKER, typ, st, n[0] or src.get("name") or "", n[1] or src.get("sym") or "", src.get("isin") or k or "",
+        out.append([broker, typ, st, n[0] or src.get("name") or "", n[1] or src.get("sym") or "", src.get("isin") or k or "",
                     date, r(dash), r(brk), delta, cur or "", note])
 
     # Positions, ramenées à la date du relevé (une opération saisie après cette date n'est pas un écart)
@@ -200,10 +323,10 @@ def compare(b, d, prices):
             if not p or q is None or abs(p["qty"]) <= QTY_TOL: continue
             # Cours de clôture du relevé, converti en EUR, contre le cours du dashboard à la même date
             c, r = p["cur"], b["rate"]
-            eur = p["px"] if c == "EUR" else p["px"] * r[c] / r["EUR"] if r.get(c) and r.get("EUR") else None
+            eur = p["eur"] if live else p["px"] if c == "EUR" else p["px"] * r[c] / r["EUR"] if r.get(c) and r.get("EUR") else None
             dash = prices.get(names.get(k, (None, None))[1])
-            tol = PX_TOL_EUR if c == "EUR" else PX_TOL_FX
-            note = "cours en EUR" + ("" if c == "EUR" else f" ; relevé {p['px']:.4f} {c}")
+            tol = PX_TOL_FX if c != "EUR" else PX_TOL_LIVE if live else PX_TOL_ISIN.get(k, PX_TOL_EUR)
+            note = ("dernier cours connu en EUR" if live else "cours en EUR") + ("" if c == "EUR" else f" ; relevé {p['px']:.4f} {c}")
             if not eur or not dash:
                 add("Cours", NA, k, p, end, dash, eur, "EUR", note + (" ; pas de cours dans le dashboard à cette date" if not dash else " ; cours ou taux de change absent du relevé"))
                 out[-1][9] = ""
@@ -212,8 +335,21 @@ def compare(b, d, prices):
                 add("Cours", OK if abs(pct) <= tol * 100 else DIFF, k, p, end, dash, eur, "EUR", f"{note} ; écart {pct:+.2f} % (toléré {tol:.0%})")
 
     # Cash par devise
-    if "Cash Report" not in b["missing"]:
-        dc = (d["cash_data"].get("cash") or {}).get(BROKER) or {}
+    dc = (d["cash_data"].get("cash") or {}).get(broker) or {}
+    if live and b.get("total"):                 # Trading 212 : un seul montant, dans la devise principale du compte
+        c, y = b["total"]; fx = b["rate"]
+        used = [x for x in dc if abs(num(dc[x])) >= CASH_TOL]
+        if abs(num(dc.get(c)) - y) <= CASH_TOL:
+            add("Cash", OK, "", {"name": "Solde " + str(c)}, end, num(dc.get(c)), y, c, "solde de la devise principale", 2)
+            for x in used:
+                if x != c: add("Cash", NA, "", {"name": "Solde " + x}, end, num(dc[x]), None, x, "Trading 212 ne fournit que la devise principale", 2); out[-1][9] = ""
+        elif c in fx and all(x in fx for x in used):
+            x, y = sum(num(dc[z]) * fx[z] for z in used), y * fx[c]
+            add("Cash", OK if abs(x - y) <= max(1, 0.003 * abs(y)) else DIFF, "", {"name": "Total converti en EUR"}, end, x, y, "EUR",
+                f"toutes devises ; Trading 212 fournit un seul montant, en {c}", 2)
+        else:
+            add("Cash", NA, "", {"name": "Total"}, end, None, y, c, "taux de change manquant", 2); out[-1][9] = ""
+    elif not live and "Cash Report" not in b["missing"]:
         for c in sorted(set(dc) | set(b["cash"])):
             x, y = num(dc.get(c)), b["cash"].get(c, 0.0)
             if abs(x) < CASH_TOL and abs(y) < CASH_TOL: continue
@@ -235,7 +371,7 @@ def compare(b, d, prices):
         for k, t in sorted(b["trades"].items(), key=lambda x: x[0][1]):     # 1) même jour
             (pairs.append((k, t, k, left.pop(k))) if k in left else todo.append((k, t)))
         for k, t in todo:                                                   # 2) même quantité à quelques jours près
-            c = [x for x in left if x[0] == k[0] and x[2] == k[2] and gap(x[1], k[1]) <= 4 and abs(left[x]["qty"] - t["qty"]) <= QTY_TOL]
+            c = [x for x in left if x[0] == k[0] and x[2] == k[2] and gap(x[1], k[1]) <= 4 and same(left[x]["qty"], t["qty"])]
             m = min(c, key=lambda x: gap(x[1], k[1])) if c else None
             pairs.append((k, t, m, left.pop(m) if m else None))
         for k, t, m, e in pairs:
@@ -243,15 +379,15 @@ def compare(b, d, prices):
             note = [f"prix {px:.4f}", f"commission {t['comm']:.2f} {t['ccur'] or ''}".strip()]
             st = NO_DASH
             if e:
-                st = OK if abs(e["qty"] - t["qty"]) <= QTY_TOL else DIFF
+                st = OK if same(e["qty"], t["qty"]) else DIFF
                 if m != k: st = DIFF; note.append(f"date dashboard {m[1]}")
                 dpx = e["amt"] / e["qty"] if e["qty"] else 0
                 if px and abs(dpx / px - 1) > 0.005: st = DIFF; note.append(f"prix dashboard {dpx:.4f}")
-            add(k[2], st, k[0], t, k[1], e and e["qty"], t["qty"], t["cur"], " · ".join(note))
+            add(k[2], st, k[0], t, k[1], e and e["qty"], t["qty"], t["cur"], " · ".join(note), 8)
         for k, e in left.items():
-            add(k[2], NO_BRK, k[0], None, k[1], e["qty"], None, cur.get(k[0]), f"prix dashboard {e['amt'] / e['qty'] if e['qty'] else 0:.4f}")
+            add(k[2], NO_BRK, k[0], None, k[1], e["qty"], None, cur.get(k[0]), f"prix dashboard {e['amt'] / e['qty'] if e['qty'] else 0:.4f}", 8)
 
-    if "Cash Transactions" not in b["missing"]:
+    if not {"Cash Transactions", "Dividends"} & set(b["missing"]):
         # Dividendes nets
         left = [x for x in d["dividend_data"] if mine(x)]
         for (k, date, c), v in sorted(b["divs"].items(), key=lambda x: x[0][1]):
@@ -260,65 +396,130 @@ def compare(b, d, prices):
             m = min((x for x in left if key(x) == k and gap(x.get("date") or "", date) <= DAYS),
                     key=lambda x: gap(x["date"], date), default=None)
             note, dn, st = f"net ; brut {v['brut']:.2f}, retenue {v['tax']:.2f}", None, NO_DASH
+            if live: note = v["note"]
             if m:
                 left.remove(m)
-                if m.get("currency") != c: st, note = DIFF, note + f" ; devise dashboard {m.get('currency')} (net {num(m.get('net')):.2f})"
+                if live: dn = num(m.get("netEur") or m.get("net")); st = OK if abs(dn - net) <= max(0.02, 0.01 * abs(net)) else DIFF
+                elif m.get("currency") != c: st, note = DIFF, note + f" ; devise dashboard {m.get('currency')} (net {num(m.get('net')):.2f})"
                 else: dn = num(m.get("net")); st = OK if abs(dn - net) <= 0.02 else DIFF
             add("Dividende", st, k, v, date, dn, net, c, note, 2)
         for x in left:
             if within(x.get("date")) and gap(x["date"], end) > 3 and gap(x["date"], start) > 3:
                 add("Dividende", NO_BRK, key(x), None, x["date"], num(x.get("net")), None, x.get("currency"), "net", 2)
+    if not {"Cash Transactions", "Transactions"} & set(b["missing"]):
         # Dépôts / retraits
         sign = lambda x: -abs(num(x.get("amount"))) if str(x.get("type") or "").lower().startswith("retrait") else abs(num(x.get("amount")))
         left = [x for x in (d["cash_data"].get("deposits") or []) if mine(x)]
-        for v in sorted(b["deps"], key=lambda x: x["date"]):
+        deps = b["deps"]
+        if live:                                # nombreux petits dépôts : total par jour, devise et sens, des deux côtés
+            def daily(rows):
+                g = defaultdict(float)
+                for dd, c, a in rows: g[(dd, c, a > 0)] += a
+                return g
+            deps = [{"date": k[0], "cur": k[1], "amt": a} for k, a in daily((v["date"], v["cur"], v["amt"]) for v in deps).items() if a]
+            left = [{"date": k[0], "currency": k[1], "amount": abs(a), "type": "dépôt" if k[2] else "retrait"}
+                    for k, a in daily((str(x.get("date") or ""), x.get("currency"), sign(x)) for x in left).items()]
+        used, late = [], []
+        for v in deps:                          # même jour d'abord, pour ne pas prendre le montant identique d'un autre jour
+            m = next((x for x in left if x.get("currency") == v["cur"] and x.get("date") == v["date"] and abs(sign(x) - v["amt"]) <= 0.05), None)
+            if m: left.remove(m); used.append((v, m))
+            else: late.append(v)
+        for v, m in used: add("Dépôt" if v["amt"] > 0 else "Retrait", OK, "", None, v["date"], sign(m), v["amt"], v["cur"], "total du jour" if live else "", 2)
+        for (n, c), a in sorted(b.get("other", {}).items(), key=str):
+            if abs(a) >= 0.005: add("Dépôt", INFO, "", {"name": f"{n} (total de la période)"}, end, None, a, c, "pour information, non comparé", 2); out[-1][9] = ""
+        for v in sorted(late, key=lambda x: x["date"]):
             m = next((x for x in left if x.get("currency") == v["cur"] and gap(x.get("date") or "", v["date"]) <= DAYS
                       and abs(sign(x) - v["amt"]) <= 0.05), None)
+            st = OK if m else NO_DASH
+            if live and not m:                  # même jour et même sens, montant différent
+                m = next((x for x in left if x.get("currency") == v["cur"] and x.get("date") == v["date"] and (sign(x) > 0) == (v["amt"] > 0)), None)
+                if m: st = DIFF
             if m: left.remove(m)
-            add("Dépôt" if v["amt"] > 0 else "Retrait", OK if m else NO_DASH, "", None, v["date"], sign(m) if m else None, v["amt"], v["cur"], "", 2)
+            add("Dépôt" if v["amt"] > 0 else "Retrait", st, "", None, v["date"], sign(m) if m else None, v["amt"], v["cur"], "total du jour" if live else "", 2)
         for x in left:
             if within(x.get("date")) and gap(x["date"], end) > 3 and gap(x["date"], start) > 3:
                 add("Dépôt" if sign(x) > 0 else "Retrait", NO_BRK, "", None, x["date"], sign(x), None, x.get("currency"), "", 2)
     return out
 
 
-def sheet_values(b, res):
+LABELS = {"Open Positions": "portefeuille", "Trades": "historique des ordres", "Dividends": "historique des dividendes",
+          "Transactions": "historique des transactions", "Cash Report": "compte"}
+
+
+def now_prague():
     from zoneinfo import ZoneInfo
-    now = dt.datetime.now(ZoneInfo("Europe/Prague")).strftime("%Y-%m-%d %H:%M")
-    bad = [r for r in res if r[2] not in (OK, NA)]
-    info = f"{len(bad)} écart(s) sur {len(res)} contrôles"
-    if b["missing"]: info += " — sections absentes du rapport IBKR : " + ", ".join(b["missing"])
-    return [["Mise à jour", now, "Relevé IBKR", f"du {b['start']} au {b['end']}", info], [], HEAD] + bad + [r for r in res if r[2] == NA] + [r for r in res if r[2] == OK]
+    return dt.datetime.now(ZoneInfo("Europe/Prague"))
 
 
-def main():
-    a = argparse.ArgumentParser(); a.add_argument("--file"); a.add_argument("--dry-run", action="store_true")
-    a.add_argument("--init", action="store_true"); a = a.parse_args()
-    if a.init:
-        cur = []
-        try: cur = svc().values().get(spreadsheetId=SHEET_ID, range=f"{TAB}!A1:B1").execute().get("values", [])
-        except Exception: pass                              # l'onglet n'existe pas encore
-        if cur: print("Onglet Brokers déjà rempli : rien à faire"); return
-        write_tab([["Mise à jour", "en attente du premier relevé IBKR"], [], HEAD]); print("✅ Onglet Brokers créé"); return
-    if a.file:
-        root = ET.parse(a.file).getroot()
+def status(b, res):
+    bad = sum(r[2] not in (OK, NA, INFO) for r in res)
+    info = f"{bad} écart(s) sur {sum(r[2] != INFO for r in res)} contrôles"
+    if b["missing"]:
+        info += (" — autorisations manquantes sur la clé : " + ", ".join(LABELS[x] for x in b["missing"]) if b.get("live")
+                 else " — sections absentes du rapport IBKR : " + ", ".join(b["missing"]))
+    return ["Mise à jour", now_prague().strftime("%Y-%m-%d %H:%M"), "Relevé " + b["broker"], f"du {b['start']} au {b['end']}", info]
+
+
+def sheet_values(states, rows):
+    """Lignes 1 et 2 : état de chaque courtier ; ligne 3 : en-têtes ; puis écarts, non vérifiés, OK"""
+    rank = lambda r: 0 if r[2] not in (OK, NA, INFO) else 1 if r[2] == NA else 2 if r[2] == OK else 3
+    return states + [HEAD] + sorted(rows, key=rank)
+
+
+def run_ibkr(path, d):
+    if path: root = ET.parse(path).getroot()
     else:
         token, q = (os.environ.get(k, "").strip() for k in ("IBKR_FLEX_TOKEN", "IBKR_FLEX_QUERY_ID"))
         if not token or not q: raise FlexError("secrets IBKR_FLEX_TOKEN et IBKR_FLEX_QUERY_ID manquants")
         root = download(token, q)
     b = parse(root)
-    values = sheet_values(b, compare(b, read_dashboard(), read_prices(b["end"])))
+    return b, compare(b, d, read_prices(b["end"]))
+
+
+def run_t212(d):
+    key, secret = (os.environ.get(k, "").strip() for k in ("T212_API_KEY", "T212_API_SECRET"))
+    if not key and not secret: return None
+    if not key or not secret: raise FlexError("il manque un des deux secrets T212_API_KEY et T212_API_SECRET")
+    today = now_prague().date(); start, end = (today - dt.timedelta(days=30)).isoformat(), today.isoformat()
+    raw, denied = t212_download(key, secret, start)
+    b = t212_parse(raw, denied, start, end, read_rates())
+    return b, compare(b, d, read_prices())
+
+
+def main():
+    a = argparse.ArgumentParser(); a.add_argument("--file"); a.add_argument("--dry-run", action="store_true")
+    a.add_argument("--init", action="store_true"); a = a.parse_args()
+    old = read_tab()
+    if a.init:
+        if old: print("Onglet Brokers déjà rempli : rien à faire"); return
+        write_tab([["Mise à jour", "en attente du premier relevé"], [], HEAD]); print("✅ Onglet Brokers créé"); return
+    d, states, rows, failed = read_dashboard(), [], [], False
+    for broker, run in (("IBKR", lambda: run_ibkr(a.file, d)), (T212, lambda: run_t212(d))):
+        try:
+            res = run()
+            if res is None:
+                states.append(["Mise à jour", "", "Relevé " + broker, "", "non relié"]); print(f"➖ {broker} : non relié (secrets absents)"); continue
+            states.append(status(*res)); rows += res[1]; print(f"✅ {broker} : relevé comparé")
+            if res[0]["missing"]: print(f"⚠️ {broker} : non contrôlé : " + ", ".join(res[0]["missing"]))
+        except Exception as e:                  # pas de trace détaillée : le journal GitHub est public
+            if a.dry_run and not isinstance(e, FlexError): raise
+            failed, msg = True, str(e) if isinstance(e, FlexError) else f"erreur interne ({type(e).__name__})"
+            print(f"❌ {broker} : {msg}")
+            p = next((r for r in old if len(r) > 3 and r[2] == "Relevé " + broker), ["", "", "", ""])
+            states.append(["Mise à jour", p[1], "Relevé " + broker, p[3], f"ÉCHEC du {now_prague():%Y-%m-%d %H:%M} : {msg}"])
+            rows += [(r + [""] * 12)[:12] for r in old if len(r) > 2 and r[0] == broker]
+    values = sheet_values(states, rows)
     if a.dry_run:
         for r in values: print(" | ".join(map(str, r)))
         return
     write_tab(values)
     print("✅ Onglet Brokers mis à jour")
-    if b["missing"]: print("⚠️ Sections absentes du rapport IBKR : " + ", ".join(b["missing"]))
+    if failed: sys.exit(1)
 
 
 if __name__ == "__main__":
     try: main()
     except FlexError as e: print("❌ " + str(e)); sys.exit(1)
-    except Exception as e:                                  # pas de trace détaillée : le journal GitHub est public
+    except Exception as e:
         if "--dry-run" in sys.argv: raise
         print(f"❌ Échec ({type(e).__name__}) : l'onglet Brokers n'a peut-être pas été mis à jour"); sys.exit(1)

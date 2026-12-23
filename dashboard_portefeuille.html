@@ -6231,7 +6231,7 @@ window.addEventListener('load', () => setTimeout(renderFxStrip, 600));
 // ══════════════════════════════════════════════════════════════════════════════
 // ── 🔎 CONTRÔLE — relevé quotidien des courtiers comparé aux saisies (onglet « Brokers » du Sheet, lecture seule)
 // Écrit par update_brokers_gsheet.py ; cache local 'brokers_ctrl' (hors GS_KEYS : jamais réécrit dans le Sheet).
-let _ctlCat = 'Tout', _ctlBad = false, _ctlErr = '';
+let _ctlCat = 'Tout', _ctlBrk = 'Tous', _ctlBad = false, _ctlErr = '';
 const CTL_CATS = { 'Cash': ['Cash'], 'Cours': ['Cours'], 'Achats / ventes': ['Achat', 'Vente'], 'Dividendes': ['Dividende'], 'Positions': ['Position'], 'Dépôts / retraits': ['Dépôt', 'Retrait'] };
 async function gsLoadBrokers() {
   if (!_gsToken) return;
@@ -6241,27 +6241,37 @@ async function gsLoadBrokers() {
   } catch(e) { _ctlErr = 'Lecture de l\'onglet « Brokers » impossible : les données affichées sont celles de la dernière lecture.'; console.warn('gsLoadBrokers:', e); }
   renderControle();
 }
-function ctlSet(cat, bad) { if (cat != null) _ctlCat = cat; if (bad != null) _ctlBad = bad; renderControle(); }
+function ctlSet(cat, bad, brk) { if (cat != null) _ctlCat = cat; if (bad != null) _ctlBad = bad; if (brk != null) _ctlBrk = brk; renderControle(); }
 function renderControle() {
   const el = document.getElementById('controle'); if (!el) return;
   let V = []; try { V = JSON.parse(localStorage.getItem('brokers_ctrl') || '[]'); } catch(e) {}
-  const e = _infEsc, info = V[0] || [], rows = V.slice(3).filter(r => r && r[2]);
+  const e = _infEsc, hd = V.findIndex(r => r && r[0] === 'Courtier');
+  const states = V.slice(0, Math.max(hd, 0)).filter(r => r && String(r[2] || '').startsWith('Relevé '));
+  const all = hd < 0 ? [] : V.slice(hd + 1).filter(r => r && r[2]);
+  const rows = all.filter(r => _ctlBrk === 'Tous' || r[0] === _ctlBrk);
   let h = '<h2 style="font-size:18px;font-weight:700;margin:0 0 4px">🔎 Contrôle quotidien — courtiers et dashboard</h2>';
   if (_ctlErr) h += '<p class="section-desc" style="color:#e06c6c">' + e(_ctlErr) + '</p>';
-  if (!rows.length) {
+  if (!states.length) {
     el.innerHTML = h + '<p class="section-desc">Aucun relevé pour l\'instant. Il est écrit chaque matin (mardi à samedi) dans l\'onglet « Brokers » du Google Sheet ; connecte-toi à Google Sheets pour le lire.</p>'; return;
   }
-  const isBad = r => r[2] !== 'OK' && r[2] !== 'NON VÉRIFIÉ';
-  const col = r => isBad(r) ? '#e06c6c' : r[2] === 'OK' ? '#4caf82' : '#d99a2b';
-  const end = (String(info[3] || '').match(/au (\d{4}-\d{2}-\d{2})/) || [])[1];
-  const old = end && (Date.now() - new Date(end + 'T12:00:00').getTime()) / 864e5 > 5;
-  h += '<p class="section-desc">Relevé IBKR ' + e(info[3]) + ' · contrôle du ' + e(info[1]) + '. Trading 212 et Saxo ne sont pas encore reliés.</p>';
-  if (old) h += '<p style="color:#e06c6c;font-size:13px;margin:0 0 10px">⚠️ Le relevé a plus de 5 jours : vérifie le workflow « Relevé courtiers IBKR » sur GitHub.</p>';
-  const miss = String(info[4] || '').split('sections absentes du rapport IBKR : ')[1];
-  if (miss) h += '<p style="color:#d99a2b;font-size:13px;margin:0 0 10px">⚠️ Non contrôlé, sections absentes du rapport IBKR : ' + e(miss) + '</p>';
+  const isBad = r => !['OK', 'NON VÉRIFIÉ', 'INFO'].includes(r[2]);
+  const col = r => isBad(r) ? '#e06c6c' : r[2] === 'OK' ? '#4caf82' : r[2] === 'INFO' ? 'var(--text2)' : '#d99a2b';
+  states.forEach(t => {
+    const nm = String(t[2]).replace('Relevé ', ''), inf = String(t[4] || ''), P = (x, c) => '<p style="font-size:13px;margin:0 0 6px;color:' + c + '">' + x + '</p>';
+    if (inf === 'non relié') { h += P('<b>' + e(nm) + '</b> : pas encore relié (secrets GitHub absents).', 'var(--text2)'); return; }
+    const end = (String(t[3] || '').match(/au (\d{4}-\d{2}-\d{2})/) || [])[1];
+    h += P('<b>' + e(nm) + '</b> : ' + (end ? 'relevé ' + e(t[3]) + ' · contrôle du ' + e(t[1]) : 'aucun relevé reçu'), 'var(--text2)');
+    if (inf.startsWith('ÉCHEC')) h += P('⚠️ ' + e(nm) + ' — ' + e(inf) + (end ? '. Les lignes affichées sont celles du dernier relevé réussi.' : ''), '#e06c6c');
+    else if (end && (Date.now() - new Date(end + 'T12:00:00').getTime()) / 864e5 > 5) h += P('⚠️ ' + e(nm) + ' — le relevé a plus de 5 jours : vérifie le workflow « Relevé courtiers » sur GitHub.', '#e06c6c');
+    const miss = inf.split(' — ')[1];
+    if (miss && !inf.startsWith('ÉCHEC')) h += P('⚠️ ' + e(nm) + ' — non contrôlé : ' + e(miss), '#d99a2b');
+  });
+  h += '<p class="section-desc" style="margin-bottom:12px">Saxo n\'est pas encore relié.</p>';
+  const brks = [...new Set(all.map(r => r[0]))];
+  if (brks.length > 1) h += '<div class="sub-tabs" style="margin-bottom:10px">' + ['Tous'].concat(brks).map(b => '<button class="sub-tab' + (_ctlBrk === b ? ' active' : '') + '" onclick="ctlSet(null,null,\'' + e(b) + '\')">' + (b === 'Tous' ? 'Tous les courtiers' : e(b)) + '</button>').join('') + '</div>';
   h += '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px">';
   Object.keys(CTL_CATS).forEach(k => {
-    const x = rows.filter(r => CTL_CATS[k].includes(r[1])), b = x.filter(isBad).length, na = x.filter(r => r[2] === 'NON VÉRIFIÉ').length;
+    const x = rows.filter(r => CTL_CATS[k].includes(r[1]) && r[2] !== 'INFO'), b = x.filter(isBad).length, na = x.filter(r => r[2] === 'NON VÉRIFIÉ').length;
     const c = b ? '#e06c6c' : na ? '#d99a2b' : x.length ? '#4caf82' : 'var(--text2)';
     h += '<div class="kpi" role="button" tabindex="0" onkeydown="if(event.key===\'Enter\')this.click()" onclick="ctlSet(\'' + k + '\')" style="cursor:pointer' + (_ctlCat === k ? ';outline:2px solid #2563eb' : '') + '"><div style="font-size:12px;color:var(--text2)">' + k + '</div><div style="font-size:18px;font-weight:700;color:' + c + '">'
       + (!x.length ? 'Aucune ligne' : b ? b + ' écart' + (b > 1 ? 's' : '') : na ? na + ' non vérifié' + (na > 1 ? 's' : '') : 'OK') + '</div><div style="font-size:12px;color:var(--text2)">' + x.length + ' contrôle' + (x.length > 1 ? 's' : '') + '</div></div>';
@@ -6269,11 +6279,11 @@ function renderControle() {
   const btn = (t, on, act) => '<button class="sub-tab' + (on ? ' active' : '') + '" onclick="' + act + '">' + t + '</button>';
   h += '</div><div class="sub-tabs" style="margin-bottom:10px">' + btn('Toutes les catégories', _ctlCat === 'Tout', "ctlSet('Tout')") + btn('Écarts seulement', _ctlBad, 'ctlSet(null,' + !_ctlBad + ')') + '</div>';
   const show = rows.filter(r => (_ctlCat === 'Tout' || CTL_CATS[_ctlCat].includes(r[1])) && (!_ctlBad || isBad(r)));
-  const n = (v, t) => (v === '' || v == null) ? '—' : Number(v).toLocaleString('fr-FR', { minimumFractionDigits: ['Cash', 'Dividende', 'Dépôt', 'Retrait'].includes(t) ? 2 : 0, maximumFractionDigits: 4 });
+  const n = (v, t) => (v === '' || v == null) ? '—' : Number(v).toLocaleString('fr-FR', { minimumFractionDigits: ['Cash', 'Dividende', 'Dépôt', 'Retrait'].includes(t) ? 2 : 0, maximumFractionDigits: ['Achat', 'Vente'].includes(t) ? 8 : 4 });
   const R = 'text-align:right;font-family:\'DM Mono\',monospace;white-space:nowrap';
-  h += '<div class="card" style="overflow-x:auto"><table style="width:100%;border-collapse:collapse"><thead><tr><th>Statut</th><th>Type</th><th>Titre</th><th>Date</th><th style="text-align:right">Dashboard</th><th style="text-align:right">Courtier</th><th style="text-align:right">Écart</th><th>Devise</th><th>Détail</th></tr></thead><tbody>'
-    + (show.length ? show.map(r => '<tr style="border-bottom:1px solid var(--border)"><td style="padding:7px 10px;white-space:nowrap;font-weight:600;color:' + col(r) + '">' + e(r[2]) + '</td><td style="padding:7px 10px">' + e(r[1]) + '</td><td style="padding:7px 10px"><b>' + e(r[3] || '—') + '</b> <span style="color:var(--text2);font-size:12px">' + e(r[4]) + '</span></td><td style="padding:7px 10px;white-space:nowrap">' + e(String(r[6] || '').split('-').reverse().join('/')) + '</td><td style="padding:7px 10px;' + R + '">' + n(r[7], r[1]) + '</td><td style="padding:7px 10px;' + R + '">' + n(r[8], r[1]) + '</td><td style="padding:7px 10px;' + R + '">' + n(r[9], r[1]) + '</td><td style="padding:7px 10px">' + e(r[10]) + '</td><td style="padding:7px 10px;font-size:12px;color:var(--text2)">' + e(r[11]) + '</td></tr>').join('')
-      : '<tr><td colspan="9" style="padding:14px;color:var(--text2)">' + (_ctlBad ? 'Aucun écart dans cette sélection.' : 'Aucune ligne dans cette sélection.') + '</td></tr>') + '</tbody></table></div>';
+  h += '<div class="card" style="overflow-x:auto"><table style="width:100%;border-collapse:collapse"><thead><tr><th>Statut</th><th>Courtier</th><th>Type</th><th>Titre</th><th>Date</th><th style="text-align:right">Dashboard</th><th style="text-align:right">Relevé</th><th style="text-align:right">Écart</th><th>Devise</th><th>Détail</th></tr></thead><tbody>'
+    + (show.length ? show.map(r => '<tr style="border-bottom:1px solid var(--border)"><td style="padding:7px 10px;white-space:nowrap;font-weight:600;color:' + col(r) + '">' + e(r[2]) + '</td><td style="padding:7px 10px;white-space:nowrap">' + e(r[0]) + '</td><td style="padding:7px 10px">' + e(r[1]) + '</td><td style="padding:7px 10px"><b>' + e(r[3] || '—') + '</b> <span style="color:var(--text2);font-size:12px">' + e(r[4]) + '</span></td><td style="padding:7px 10px;white-space:nowrap">' + e(String(r[6] || '').split('-').reverse().join('/')) + '</td><td style="padding:7px 10px;' + R + '">' + n(r[7], r[1]) + '</td><td style="padding:7px 10px;' + R + '">' + n(r[8], r[1]) + '</td><td style="padding:7px 10px;' + R + '">' + n(r[9], r[1]) + '</td><td style="padding:7px 10px">' + e(r[10]) + '</td><td style="padding:7px 10px;font-size:12px;color:var(--text2)">' + e(r[11]) + '</td></tr>').join('')
+      : '<tr><td colspan="10" style="padding:14px;color:var(--text2)">' + (_ctlBad ? 'Aucun écart dans cette sélection.' : 'Aucune ligne dans cette sélection.') + '</td></tr>') + '</tbody></table></div>';
   el.innerHTML = h;
 }
 async function gsLoadNews() {
