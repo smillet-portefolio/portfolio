@@ -6403,9 +6403,18 @@ function _ctlBuyApply(x, v) {
 }
 
 // ── ➕ Créer ──
+// Opération saisie en partie : prix et commission de la seule quantité manquante (relevé du jour moins lignes déjà saisies)
+function _ctlRest(r, T) {
+  const b = +r[8] || 0, d = +r[7] || 0; if (!['Achat', 'Vente'].includes(r[1]) || !(d > 0 && b > d) || !T.px) return T;
+  const D = _ctlDashDate(r), L = r[1] === 'Vente' ? _ctlSold(r).map(x => [x.qty, x.pxVente, x.commVente, x.currencyFrais])
+    : _ctlLots(r).concat(_ctlClosed().filter(x => _ctlSame(x, r) && x.dateAchat === D)).map(x => [x.qty, x.pxAchat, x.comm != null ? x.comm : x.commAchat, x.commCur || x.currencyFrais]);
+  if (Math.abs(L.reduce((s, x) => s + x[0], 0) - d) > 1e-6) return T;
+  const px = (b * T.px - L.reduce((s, x) => s + x[0] * x[1], 0)) / (b - d);
+  return { ...T, px: px > 0 && Math.abs(px / T.px - 1) < 0.1 ? +px.toFixed(4) : T.px, comm: Math.max(0, _r2(T.comm - L.reduce((s, x) => s + (x[3] === T.ccur ? (x[2] || 0) : 0), 0))) };
+}
 function ctlMake(i) {
   const r = _ctlRows[i]; if (!r || !_ctlReady()) return;
-  const b = +r[8] || 0, d = +r[7] || 0, t = r[1] === 'Position' ? (b > d ? 'Achat' : 'Vente') : r[1], T = _ctlTrade(r), src = 'Relevé ' + r[0] + ' · ' + (r[11] || '');
+  const b = +r[8] || 0, d = +r[7] || 0, t = r[1] === 'Position' ? (b > d ? 'Achat' : 'Vente') : r[1], T = _ctlRest(r, _ctlTrade(r)), src = 'Relevé ' + r[0] + ' · ' + (r[11] || '');
   if (r[1] === 'Position') {
     const s = _ctlState(), p = _ctlRows.filter(x => ['Achat', 'Vente'].includes(x[1]) && x[2] !== 'OK' && x[5] === r[5] && x[0] === r[0] && !s.ign[_ctlKey(x)] && s.done[_ctlKey(x)] !== _ctlStamp(x[0]));
     if (p.length) { alert('Traite d\'abord les ' + p.length + ' ligne(s) Achat / Vente de ce titre : elles expliquent sans doute cet écart de position.'); return; }
@@ -6423,6 +6432,7 @@ function ctlMake(i) {
       preview: v => 'Achat — ' + _ctlCost(v) + (dep(v) && v.depAmt > 0 ? '\nDépôt du ' + v.date.split('-').reverse().join('/') + ' : ' + _ctlN(v.depAmt) + ' CZK' + (v.depFx > 0 ? ' = ' + _ctlN(v.depAmt * v.depFx) + ' €' : '') : ''),
       check: v => !dep(v) ? '' : !(v.depAmt > 0) ? 'montant du dépôt invalide' : !(v.depFx > 0) ? 'taux de change du dépôt requis' : '',
       dup: v => BOOK2_ROWS.some(x => x.broker === r[0] && x.isin === v.isin && x.date === v.date && Math.abs(x.qty - v.qty) < 1e-6) ? 'Un achat identique existe déjà (même titre, date et quantité).'
+        : dep(v) && !au.miss ? 'Cet achat est déjà couvert par les dépôts saisis ou le cashback : le dépôt de ' + _ctlN(v.depAmt) + ' CZK serait compté en double.'
         : dep(v) && CASH_DATA.deposits.some(y => y.broker === r[0] && y.date === v.date && y.currency === 'CZK' && y.type === 'dépôt' && Math.abs(y.amount - v.depAmt) < 0.005) ? 'Un dépôt identique existe déjà à cette date.' : '',
       run: v => {
         const x = { isin: v.isin.toUpperCase(), ticker: v.ticker.toUpperCase(), name: v.name, broker: r[0], typeInv: v.type, taxe: null }; _ctlBuyApply(x, v);
