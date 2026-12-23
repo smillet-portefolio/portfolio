@@ -31,9 +31,7 @@ HEAD = ["Courtier", "Type", "Statut", "Titre", "Ticker", "ISIN", "Date", "Dashbo
 OK, DIFF, NO_DASH, NO_BRK, NA = "OK", "ÉCART", "ABSENT DU DASHBOARD", "ABSENT CHEZ LE COURTIER", "NON VÉRIFIÉ"
 INFO = "INFO"
 QTY_TOL, CASH_TOL, DAYS = 0.001, 0.05, 7
-PX_TOL_EUR, PX_TOL_FX = 0.01, 0.03   # cours : 1 % ; 3 % hors euro (cours du dashboard relevé à 18h, avant la clôture US)
-PX_TOL_LIVE = 0.02                   # Trading 212 : cours actuel, relevé à une autre heure que celui du dashboard
-PX_TOL_ISIN = {"CNE100006WS8": 0.02} # CATL : cotation de Vienne peu échangée
+SMALL_CZK, BIG_EUR = 2000, 1000     # Trading 212 : petit dépôt = cashback (API) ou monnaie de réserve (saisi) ; gros retrait = toujours signalé
 
 
 class FlexError(Exception):
@@ -59,13 +57,6 @@ def read_dashboard():
     return {k: json.loads(d.get(k) or v) for k, v in
             {"book2_all_rows": "[]", "book2_comm": "[]", "closed_positions": "[]", "dividend_data": "[]",
              "cash_data": "{}"}.items()}
-
-
-def read_prices(date=None):
-    """Cours en EUR du dashboard (Historique_Prix) : à cette date, ou le dernier connu si date=None. {ticker: cours}"""
-    rows = svc().values().get(spreadsheetId=SHEET_ID, range="Historique_Prix!A:C").execute().get("values", [])
-    ok = [r for r in rows if len(r) >= 3 and gap(r[0], r[0]) == 0 and num(r[2]) > 0 and (date is None or r[0] == date)]
-    return {r[1]: num(r[2]) for r in sorted(ok, key=lambda r: r[0])}
 
 
 def read_rates():
@@ -247,10 +238,40 @@ def t212_download(key, secret, start):
     return raw, denied
 
 
+def t212_czk(o, w, value, cur, rates):
+    """Montant d'un achat en CZK : montant de l'ordre s'il est donné, sinon taux de change de l'ordre + frais, sinon taux du dashboard"""
+    fees = sum(abs(num(t.get("quantity"))) for t in w.get("taxes") or [])
+    est, fx = value * rates.get(cur, 0) / rates["CZK"] + fees, num(w.get("fxRate"))
+    near = lambda x: est > 0 and abs(x / est - 1) <= 0.03                       # le sens du taux n'est pas documenté : on vérifie
+    tries = [abs(num(o.get("value")))] if o.get("strategy") == "VALUE" else []
+    if fx: tries += [value / fx + fees, value * fx + fees]
+    return next((x for x in tries + [abs(num(w.get("netValue")))] if near(x)), est)
+
+
+def reserve(pool, auto, before, api=None):
+    """Petits dépôts CZK saisis {jour: montant} contre achats automatiques {jour: montant}.
+    Un dépôt fait le jour d'un achat peut être investi au suivant : il est alors reporté.
+    before = jour du dernier achat avant la période. api = cashback vu par l'API : utilisés seulement s'il manque de l'argent. -> [(du, au, saisi, investi, ok)], reste en attente"""
+    out, prev, carry = [], before, None
+    for d in sorted(auto):
+        new, today = sum(a for x, a in pool.items() if prev < x <= d), pool.get(d, 0.0)
+        maybe = pool.get(before, 0.0) if carry is None else 0.0                 # report inconnu au tout premier achat
+        have, buy = new + (carry or 0.0), auto[d]
+        tol = max(1.0, 0.01 * buy)
+        if have < buy: have += min(maybe, buy - have)
+        if have < buy - tol: have += min(sum(a for x, a in (api or {}).items() if prev < x <= d), buy - have)
+        rest = have - buy
+        ok = -tol <= rest <= today + tol
+        out.append((prev, d, have - rest if ok and rest > tol else have, buy, ok))
+        carry = rest if ok and rest > tol else 0.0
+        prev = d
+    return out, (carry or 0.0) + sum(a for x, a in pool.items() if x > prev)
+
+
 def t212_parse(raw, denied, start, end, rates):
     norm = lambda c, v: ("GBP", v / 100) if c in ("GBX", "GBp") else (c, v)      # Londres cote en pence
     b = {"broker": T212, "live": True, "start": start, "end": end, "missing": denied, "pos": {}, "cash": {}, "trades": {},
-         "rate": rates, "divs": {}, "deps": [], "other": defaultdict(float)}
+         "rate": rates, "divs": {}, "deps": [], "other": defaultdict(float), "auto": defaultdict(float)}
     for p in raw.get("Open Positions") or []:
         i = p.get("instrument") or {}
         c, px = norm(i.get("currency"), num(p.get("currentPrice")))
@@ -270,8 +291,11 @@ def t212_parse(raw, denied, start, end, rates):
         k = ((i.get("isin") or o.get("ticker") or "").upper(), t212_day(f.get("filledAt")),
              "Vente" if o.get("side") == "SELL" or q < 0 else "Achat")
         e = b["trades"].setdefault(k, {"name": i.get("name"), "sym": o.get("ticker"), "isin": i.get("isin") or "", "cur": cur,
-                                       "qty": 0.0, "amt": 0.0, "comm": 0.0, "ccur": w.get("currency")})
+                                       "qty": 0.0, "amt": 0.0, "comm": 0.0, "auto": 0.0, "ccur": w.get("currency")})
         e["qty"] += abs(q); e["amt"] += abs(q) * px; e["comm"] += sum(abs(num(t.get("quantity"))) for t in w.get("taxes") or [])
+        # Achat automatique payé en CZK (monnaie de réserve) : montant débité
+        if k[2] == "Achat" and w.get("currency") == "CZK" and ("AUTOINVEST" in str(o.get("initiatedFrom")) or abs(q) < 1):
+            czk = t212_czk(o, w, abs(q) * px, cur, rates); b["auto"][k[1]] += czk; e["auto"] += czk
     for x in raw.get("Dividends") or []:
         i = x.get("instrument") or {}
         eur = num(x.get("amountInEuro")) or num(x.get("amount")) * rates.get(x.get("currency"), 0)
@@ -288,7 +312,7 @@ def t212_parse(raw, denied, start, end, rates):
 
 
 # ── Comparaison avec le dashboard ────────────────────────────────────────────
-def compare(b, d, prices):
+def compare(b, d):
     start, end, out, broker, live = b["start"], b["end"], [], b["broker"], b.get("live")
     same = lambda x, y: abs(x - y) <= max(1e-6, min(QTY_TOL, 0.005 * abs(y)))    # achats fractionnés : tolérance relative
     mine = lambda x: str(x.get("broker") or "").strip().upper() == broker
@@ -320,19 +344,6 @@ def compare(b, d, prices):
             if not p and abs(q or 0) <= QTY_TOL: continue
             st = NO_DASH if q is None else NO_BRK if not p else OK if abs(q - p["qty"]) <= QTY_TOL else DIFF
             add("Position", st, k, p, end, q, p and p["qty"], (p or {}).get("cur") or cur.get(k), "quantité")
-            if not p or q is None or abs(p["qty"]) <= QTY_TOL: continue
-            # Cours de clôture du relevé, converti en EUR, contre le cours du dashboard à la même date
-            c, r = p["cur"], b["rate"]
-            eur = p["eur"] if live else p["px"] if c == "EUR" else p["px"] * r[c] / r["EUR"] if r.get(c) and r.get("EUR") else None
-            dash = prices.get(names.get(k, (None, None))[1])
-            tol = PX_TOL_FX if c != "EUR" else PX_TOL_LIVE if live else PX_TOL_ISIN.get(k, PX_TOL_EUR)
-            note = ("dernier cours connu en EUR" if live else "cours en EUR") + ("" if c == "EUR" else f" ; relevé {p['px']:.4f} {c}")
-            if not eur or not dash:
-                add("Cours", NA, k, p, end, dash, eur, "EUR", note + (" ; pas de cours dans le dashboard à cette date" if not dash else " ; cours ou taux de change absent du relevé"))
-                out[-1][9] = ""
-            else:
-                pct = (dash / eur - 1) * 100
-                add("Cours", OK if abs(pct) <= tol * 100 else DIFF, k, p, end, dash, eur, "EUR", f"{note} ; écart {pct:+.2f} % (toléré {tol:.0%})")
 
     # Cash par devise
     dc = (d["cash_data"].get("cash") or {}).get(broker) or {}
@@ -377,6 +388,7 @@ def compare(b, d, prices):
         for k, t, m, e in pairs:
             px = t["amt"] / t["qty"]
             note = [f"prix {px:.4f}", f"commission {t['comm']:.2f} {t['ccur'] or ''}".strip()]
+            if t.get("auto"): note.append(f"achat automatique {t['auto']:.2f} CZK")     # lu par « Créer » du dashboard : dépôt correspondant
             st = NO_DASH
             if e:
                 st = OK if same(e["qty"], t["qty"]) else DIFF
@@ -411,31 +423,39 @@ def compare(b, d, prices):
         sign = lambda x: -abs(num(x.get("amount"))) if str(x.get("type") or "").lower().startswith("retrait") else abs(num(x.get("amount")))
         left = [x for x in (d["cash_data"].get("deposits") or []) if mine(x)]
         deps = b["deps"]
-        if live:                                # nombreux petits dépôts : total par jour, devise et sens, des deux côtés
-            def daily(rows):
-                g = defaultdict(float)
-                for dd, c, a in rows: g[(dd, c, a > 0)] += a
-                return g
-            deps = [{"date": k[0], "cur": k[1], "amt": a} for k, a in daily((v["date"], v["cur"], v["amt"]) for v in deps).items() if a]
-            left = [{"date": k[0], "currency": k[1], "amount": abs(a), "type": "dépôt" if k[2] else "retrait"}
-                    for k, a in daily((str(x.get("date") or ""), x.get("currency"), sign(x)) for x in left).items()]
-        used, late = [], []
+        used, late, card = [], [], defaultdict(list)
         for v in deps:                          # même jour d'abord, pour ne pas prendre le montant identique d'un autre jour
             m = next((x for x in left if x.get("currency") == v["cur"] and x.get("date") == v["date"] and abs(sign(x) - v["amt"]) <= 0.05), None)
             if m: left.remove(m); used.append((v, m))
             else: late.append(v)
-        for v, m in used: add("Dépôt" if v["amt"] > 0 else "Retrait", OK, "", None, v["date"], sign(m), v["amt"], v["cur"], "total du jour" if live else "", 2)
+        for v, m in used: add("Dépôt" if v["amt"] > 0 else "Retrait", OK, "", None, v["date"], sign(m), v["amt"], v["cur"], "", 2)
         for (n, c), a in sorted(b.get("other", {}).items(), key=str):
+            if n.startswith("Intérêts"): continue       # intérêts non suivis dans le dashboard : ils sont dans le cash
             if abs(a) >= 0.005: add("Dépôt", INFO, "", {"name": f"{n} (total de la période)"}, end, None, a, c, "pour information, non comparé", 2); out[-1][9] = ""
         for v in sorted(late, key=lambda x: x["date"]):
             m = next((x for x in left if x.get("currency") == v["cur"] and gap(x.get("date") or "", v["date"]) <= DAYS
                       and abs(sign(x) - v["amt"]) <= 0.05), None)
-            st = OK if m else NO_DASH
-            if live and not m:                  # même jour et même sens, montant différent
-                m = next((x for x in left if x.get("currency") == v["cur"] and x.get("date") == v["date"] and (sign(x) > 0) == (v["amt"] > 0)), None)
-                if m: st = DIFF
             if m: left.remove(m)
-            add("Dépôt" if v["amt"] > 0 else "Retrait", st, "", None, v["date"], sign(m) if m else None, v["amt"], v["cur"], "total du jour" if live else "", 2)
+            elif live and v["cur"] == "CZK" and 0 < v["amt"] < SMALL_CZK: continue    # cashback sur dépenses : pas un dépôt, il est dans le cash
+            elif live and v["amt"] < 0 and abs(v["amt"]) * b["rate"].get(v["cur"], 1) < BIG_EUR:
+                card[v["cur"]].append(v["amt"]); continue
+            add("Dépôt" if v["amt"] > 0 else "Retrait", OK if m else NO_DASH, "", None, v["date"], sign(m) if m else None, v["amt"], v["cur"], "", 2)
+        for c, a in sorted(card.items()):
+            add("Retrait", INFO, "", {"name": "Paiements par carte et petits retraits"}, end, None, sum(a), c, f"{len(a)} opérations non saisies, pour information", 2); out[-1][9] = ""
+        if live and "Trades" not in b["missing"]:       # monnaie de réserve : petits dépôts CZK contre achats automatiques
+            pool = defaultdict(float)
+            for x in [x for x in left if x.get("currency") == "CZK" and 0 < sign(x) < SMALL_CZK]:
+                left.remove(x); pool[str(x.get("date") or "")] += sign(x)
+            api = defaultdict(float)                    # cashback : il a pu financer un achat automatique
+            for v in deps:
+                if v["cur"] == "CZK" and 0 < v["amt"] < SMALL_CZK: api[v["date"]] += v["amt"]
+            before = max((r["date"] for r in rows if str(r.get("date") or "") < start and num(r.get("qty")) < 1), default=start)
+            lines, wait = reserve(pool, b["auto"], before, api)
+            for a, z, have, buy, ok in lines:
+                note = f"petits dépôts saisis après le {a[8:]}/{a[5:7]} contre achat automatique"
+                if not ok: note += f" ; dépôts non saisis : {buy - have:.2f} CZK" if have < buy else f" ; saisi en trop ou pas encore investi : {have - buy:.2f} CZK"
+                add("Dépôt", OK if ok else DIFF, "", {"name": "Monnaie de réserve"}, z, have, buy, "CZK", note, 2)
+            if wait > 1: add("Dépôt", INFO, "", {"name": "Monnaie de réserve en attente d'investissement"}, end, wait, None, "CZK", "", 2); out[-1][9] = ""
         for x in left:
             if within(x.get("date")) and gap(x["date"], end) > 3 and gap(x["date"], start) > 3:
                 add("Dépôt" if sign(x) > 0 else "Retrait", NO_BRK, "", None, x["date"], sign(x), None, x.get("currency"), "", 2)
@@ -473,7 +493,7 @@ def run_ibkr(path, d):
         if not token or not q: raise FlexError("secrets IBKR_FLEX_TOKEN et IBKR_FLEX_QUERY_ID manquants")
         root = download(token, q)
     b = parse(root)
-    return b, compare(b, d, read_prices(b["end"]))
+    return b, compare(b, d)
 
 
 def run_t212(d):
@@ -483,7 +503,7 @@ def run_t212(d):
     today = now_prague().date(); start, end = (today - dt.timedelta(days=30)).isoformat(), today.isoformat()
     raw, denied = t212_download(key, secret, start)
     b = t212_parse(raw, denied, start, end, read_rates())
-    return b, compare(b, d, read_prices())
+    return b, compare(b, d)
 
 
 def main():

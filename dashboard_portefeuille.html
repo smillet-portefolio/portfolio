@@ -5880,7 +5880,8 @@ const GS_KEYS = [
   're_rental3',
   're_cost_extra',
   'ae_pnl_order',
-  'div_proj_ov'
+  'div_proj_ov',
+  'ctl_state'
 ];
 
 // ==============================================================================
@@ -5891,7 +5892,7 @@ const GS_AUTOSAVE_SET = new Set(GS_KEYS);
 const GS_USER_SET = new Set([
   'book2_extra_rows','book2_all_rows','book2_overrides','book2_comm',
   'sold_rows','closed_positions','cash_data','oblig_data','dividend_data','conseq_data','conseq_detail_extra','conseq_detail_del','jito_data','kids_div',
-  'direct_sector_overrides', 'div_proj_ov'
+  'direct_sector_overrides', 'div_proj_ov', 'ctl_state'
 ]);
 let _gsReady     = false;
 let _gsLoading   = false;
@@ -6229,10 +6230,10 @@ window.addEventListener('load', () => setTimeout(renderFxStrip, 600));
 // Écrit chaque jour par la tâche planifiée (update_news_gsheet.py) dans l'onglet "News"
 // du Sheet ; lu ici et mis en cache local 'news_daily' (hors GS_KEYS : jamais réécrit).
 // ══════════════════════════════════════════════════════════════════════════════
-// ── 🔎 CONTRÔLE — relevé quotidien des courtiers comparé aux saisies (onglet « Brokers » du Sheet, lecture seule)
+// ── 🔎 CONTRÔLE — relevé quotidien des courtiers comparé aux saisies (onglet « Brokers » du Sheet)
 // Écrit par update_brokers_gsheet.py ; cache local 'brokers_ctrl' (hors GS_KEYS : jamais réécrit dans le Sheet).
 let _ctlCat = 'Tout', _ctlBrk = 'Tous', _ctlBad = false, _ctlErr = '';
-const CTL_CATS = { 'Cash': ['Cash'], 'Cours': ['Cours'], 'Achats / ventes': ['Achat', 'Vente'], 'Dividendes': ['Dividende'], 'Positions': ['Position'], 'Dépôts / retraits': ['Dépôt', 'Retrait'] };
+const CTL_CATS = { 'Cash': ['Cash'], 'Achats / ventes': ['Achat', 'Vente'], 'Dividendes': ['Dividende'], 'Positions': ['Position'], 'Dépôts / retraits': ['Dépôt', 'Retrait'] };
 async function gsLoadBrokers() {
   if (!_gsToken) return;
   try {
@@ -6242,20 +6243,332 @@ async function gsLoadBrokers() {
   renderControle();
 }
 function ctlSet(cat, bad, brk) { if (cat != null) _ctlCat = cat; if (bad != null) _ctlBad = bad; if (brk != null) _ctlBrk = brk; renderControle(); }
+// ── Actions du contrôle : ✏️ Corriger · ➕ Créer · 🙈 Ignorer ─────────────────────────────────
+// 'ctl_state' (dans GS_KEYS, donc synchronisé) : { v, ign: {clé: libellé}, done: {clé: date du contrôle traité} }.
+// Le cash n'est jamais modifié par une création : il est contrôlé séparément.
+let _ctlRows = [], _ctlShowIgn = false, _ctlMsg = null, _ctlUndo = null, _ctlDlg = null;
+const CTL_DATA_KEYS = ['book2_all_rows', 'book2_extra_rows', 'sold_rows', 'closed_positions', 'cash_data', 'dividend_data', 'ctl_state'];
+const _r2 = x => Math.round(x * 100) / 100, _r8 = x => Math.round(x * 1e8) / 1e8;
+function _ctlState() {
+  let s = null; try { s = JSON.parse(localStorage.getItem('ctl_state') || 'null'); } catch(e) {}
+  s = s && typeof s === 'object' ? s : {}; return { v: 1, ign: s.ign || {}, done: s.done || {} };
+}
+// Identité d'une ligne d'un contrôle à l'autre. INFO : par titre. Position et cash : même écart. Le reste : même opération.
+function _ctlKey(r) {
+  const id = r[5] || r[3] || '';
+  if (r[2] === 'INFO') return [r[0], r[1], 'INFO', id, r[10]].join('|');
+  if (r[1] === 'Position' || r[1] === 'Cash') return [r[0], r[1], id, r[10], r[9]].join('|');
+  return [r[0], r[1], id, r[6], r[10], (r[8] === '' || r[8] == null) ? 'd' + r[7] : r[8]].join('|');
+}
+function _ctlStamp(broker) {
+  let V = []; try { V = JSON.parse(localStorage.getItem('brokers_ctrl') || '[]'); } catch(e) {}
+  const t = V.find(x => x && x[2] === 'Relevé ' + broker); return t ? String(t[1]) : '';
+}
+const _ctlSame = (x, r) => String(x.broker || '').trim().toUpperCase() === String(r[0]).toUpperCase() && ((x.isin && r[5]) ? String(x.isin).toUpperCase() === String(r[5]).toUpperCase() : (x.ticker || '') === (r[4] || ''));
+const _ctlDashDate = r => (String(r[11] || '').match(/date dashboard (\d{4}-\d{2}-\d{2})/) || [])[1] || r[6];
+const _ctlClosed = () => { try { return JSON.parse(localStorage.getItem('closed_positions') || '[]'); } catch(e) { return []; } };
+const _ctlLots = r => BOOK2_ROWS.filter(x => _ctlSame(x, r) && x.date === _ctlDashDate(r));
+const _ctlSold = r => _ctlClosed().filter(x => _ctlSame(x, r) && x.dateSell === _ctlDashDate(r));
+const _ctlDivs = r => DIVIDEND_DATA.filter(x => _ctlSame(x, r) && Math.abs(new Date(x.date) - new Date(r[6])) <= 7 * 864e5)
+  .sort((a, b) => Math.abs(new Date(a.date) - new Date(r[6])) - Math.abs(new Date(b.date) - new Date(r[6])));
+const _ctlDeps = r => CASH_DATA.deposits.filter(x => String(x.broker || '').toUpperCase() === String(r[0]).toUpperCase() && x.date === r[6] && x.currency === r[10]
+  && Math.abs(Math.abs(+x.amount) - Math.abs(+r[7])) < 0.005 && (r[1] === 'Retrait') === String(x.type || '').toLowerCase().startsWith('retrait'));
+
+// Actions possibles : fix / make = fonction disponible, sinon why = raison affichée au survol
+function _ctlCan(r) {
+  const t = r[1], st = r[2], d = +r[7] || 0, b = +r[8] || 0, noD = st === 'ABSENT DU DASHBOARD', noB = st === 'ABSENT CHEZ LE COURTIER', ec = st === 'ÉCART';
+  if (!noD && !noB && !ec) return {};
+  if (t === 'Position') return { make: true, why: 'Une position se corrige en créant l\'achat ou la vente qui manque.' };
+  if (t === 'Cash') return { fix: true };
+  if (noD) return { make: true, why: 'Rien à corriger : la ligne n\'existe pas encore dans le dashboard.' };
+  if (noB) return { fix: true, why: 'La ligne existe déjà dans le dashboard.' };
+  if (t === 'Dividende') return { fix: true, why: 'Le dividende existe déjà.' };
+  if (t === 'Dépôt' || t === 'Retrait') return Math.abs(b) > Math.abs(d) ? { make: true, why: 'Crée le montant manquant.' } : { why: 'Montant saisi supérieur au relevé : corrige-le dans Dépôts & Cash.' };
+  return { fix: true, make: b - d > 1e-8, why: 'La quantité saisie n\'est pas inférieure au relevé.' };
+}
+
+// ── Fenêtre de saisie commune ──
+function _ctlOpen(o) {
+  _ctlDlg = o;
+  let m = document.getElementById('ctlModal');
+  if (!m) { m = document.createElement('div'); m.id = 'ctlModal'; m.style.cssText = 'display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:1200;align-items:center;justify-content:center'; document.body.appendChild(m); }
+  const e = _infEsc, st = 'style="width:100%;padding:7px 9px;border:1px solid var(--border2);border-radius:7px;background:var(--bg2);color:var(--text);font-size:13px;box-sizing:border-box"';
+  m.innerHTML = '<div role="dialog" aria-modal="true" style="background:var(--bg);border-radius:12px;padding:22px;width:520px;max-width:94vw;max-height:90vh;overflow:auto;border:1px solid var(--border2)">'
+    + '<h3 style="margin:0 0 6px;font-size:16px">' + e(o.title) + '</h3><p style="font-size:12px;color:var(--text2);margin:0 0 12px">' + o.info.map(e).join('<br>') + '</p>'
+    + '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">' + o.fields.map(f => '<label style="font-size:11px;color:var(--text2)' + (f.wide ? ';grid-column:1/-1' : '') + '">' + e(f.label)
+      + (f.opts ? '<select id="ctlf_' + f.id + '" ' + st + ' onchange="_ctlPreview()">' + f.opts.map(v => '<option' + (v === f.val ? ' selected' : '') + '>' + e(v) + '</option>').join('') + '</select>'
+        : '<input id="ctlf_' + f.id + '" type="' + (f.type || 'text') + '"' + (f.type === 'number' ? ' step="any"' : '') + ' value="' + e(f.val == null ? '' : f.val) + '" ' + st + ' oninput="_ctlPreview()">') + '</label>').join('') + '</div>'
+    + '<div id="ctlPrev" style="font-size:12px;margin-top:12px;white-space:pre-line"></div><div id="ctlErr" role="alert" style="font-size:12px;color:#e06c6c;margin-top:8px"></div>'
+    + '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">' + (o.del ? '<button class="sub-tab" style="color:#e06c6c;margin-right:auto" onclick="_ctlSubmit(true)">🗑 Supprimer du dashboard</button>' : '')
+    + '<button class="sub-tab" onclick="_ctlClose()">Annuler</button><button class="sub-tab active" onclick="_ctlSubmit()">' + e(o.ok) + '</button></div></div>';
+  m.style.display = 'flex'; m.onclick = ev => { if (ev.target === m) _ctlClose(); };
+  _ctlPreview(); const f = m.querySelector('input,select'); if (f) f.focus();
+}
+function _ctlClose() { _ctlDlg = null; const m = document.getElementById('ctlModal'); if (m) m.style.display = 'none'; }
+document.addEventListener('keydown', ev => { if (ev.key === 'Escape') _ctlClose(); });
+function _ctlVals() {
+  const v = {}; _ctlDlg.fields.forEach(f => { const x = document.getElementById('ctlf_' + f.id).value.trim(); v[f.id] = f.type === 'number' ? (x === '' ? null : parseFloat(x.replace(',', '.'))) : x; });
+  if (v.cur === 'EUR') v.fx = 1; return v;
+}
+function _ctlPreview() {
+  if (!_ctlDlg) return; const p = document.getElementById('ctlPrev');
+  try { p.textContent = _ctlDlg.preview ? _ctlDlg.preview(_ctlVals()) : ''; } catch(e) { p.textContent = ''; }
+}
+function _ctlCheck(v) {
+  const er = [];
+  if ('date' in v && !/^\d{4}-\d{2}-\d{2}$/.test(v.date)) er.push('date requise');
+  if ('qty' in v && !(v.qty > 0)) er.push('quantité invalide');
+  if ('px' in v && !(v.px >= 0 && v.px !== null)) er.push('prix invalide');
+  if ('amount' in v && !(v.amount > 0)) er.push('montant invalide');
+  if ('fx' in v && !(v.fx > 0)) er.push('taux de change requis');
+  ['name', 'ticker'].forEach(k => { if (k in v && !v[k]) er.push(k === 'name' ? 'nom requis' : 'ticker requis'); });
+  return er.join(' · ');
+}
+async function _ctlSubmit(del) {
+  const o = _ctlDlg, err = document.getElementById('ctlErr'); if (!o) return;
+  const v = _ctlVals();
+  if (del) { if (!confirm('Supprimer cette ligne du dashboard ?')) return; }
+  else { const m = _ctlCheck(v) || (o.check && o.check(v)); if (m) { err.textContent = '⚠️ ' + m; return; } }
+  const dup = !del && o.dup && o.dup(v); if (dup && !confirm(dup + '\n\nCréer quand même ?')) return;
+  _ctlClose(); await _ctlApply(o.row, () => (del ? o.del : o.run)(v), del ? 'Ligne supprimée' : typeof o.done === 'function' ? o.done(v) : o.done, !del && o.also ? o.also(v) : null);
+}
+
+// ── Application, sauvegarde Google et annulation ──
+const _ctlSnap = () => Object.fromEntries(CTL_DATA_KEYS.map(k => [k, k === 'book2_all_rows' ? JSON.stringify(BOOK2_ROWS) : localStorage.getItem(k)]));
+function _ctlRefresh() {
+  [() => _reRenderAllTabs(), () => renderClosedPositions(), () => renderCashSection(), () => renderDividendSection()].forEach(f => { try { f(); } catch(e) { console.warn('contrôle, rendu :', e); } });
+}
+async function _ctlSave(txt) {
+  _ctlMsg = { t: '💾 ' + txt + ' — sauvegarde Google…', c: 'var(--text2)' }; renderControle();
+  try { if (_gsAutoTimer) clearTimeout(_gsAutoTimer); await gsSaveAll({ silent: true }); _ctlMsg = { t: '✅ ' + txt + ' — enregistré dans Google Sheets.', c: '#4caf82' }; }
+  catch(e) { _ctlMsg = { t: '⚠️ ' + txt + ' dans ce navigateur, mais la sauvegarde Google a échoué. Reconnecte-toi puis clique sur 💾 Sauvegarder.', c: '#e06c6c' }; }
+  renderControle();
+}
+async function _ctlApply(r, fn, txt, also) {
+  const before = _ctlSnap(); fn();
+  const s = _ctlState(), stamp = _ctlStamp(r[0]);
+  Object.keys(s.done).forEach(k => { if (k.split('|')[0] === r[0] && s.done[k] !== stamp) delete s.done[k]; });
+  [r].concat(also || []).forEach(x => { s.done[_ctlKey(x)] = stamp; }); localStorage.setItem('ctl_state', JSON.stringify(s));
+  _ctlRefresh(); _ctlUndo = { before, after: _ctlSnap() };
+  await _ctlSave(txt + ' : ' + r[1].toLowerCase() + ' ' + (r[3] || r[0]));
+}
+async function ctlUndo() {
+  if (!_ctlUndo || !_ctlReady()) return;
+  const now = _ctlSnap();
+  if (CTL_DATA_KEYS.some(k => now[k] !== _ctlUndo.after[k])) { _ctlUndo = null; alert('Annulation impossible : d\'autres modifications ont été faites depuis.'); renderControle(); return; }
+  const b = _ctlUndo.before; _ctlUndo = null;
+  BOOK2_ROWS.splice(0, BOOK2_ROWS.length, ...JSON.parse(b.book2_all_rows));
+  CTL_DATA_KEYS.forEach(k => { if (b[k] == null) { if (k === 'ctl_state') localStorage.setItem(k, JSON.stringify({ v: 1, ign: {}, done: {} })); else localStorage.removeItem(k); } else localStorage.setItem(k, b[k]); });
+  if (b.cash_data) CASH_DATA = JSON.parse(b.cash_data);
+  if (b.dividend_data) DIVIDEND_DATA = JSON.parse(b.dividend_data);
+  _ctlRefresh(); await _ctlSave('Dernière action annulée');
+}
+function _ctlReady() { if (_gsToken) return true; alert('Connecte-toi d\'abord à Google Sheets (bouton « Connecter Google ») pour modifier tes données.'); return false; }
+async function ctlIgnore(i, back) {
+  const r = _ctlRows[i]; if (!r || !_ctlReady()) return;
+  const s = _ctlState(), k = _ctlKey(r);
+  if (back) delete s.ign[k]; else s.ign[k] = new Date().toISOString().slice(0, 10);
+  _ctlUndo = null; localStorage.setItem('ctl_state', JSON.stringify(s)); await _ctlSave(back ? 'Ligne restaurée' : 'Ligne ignorée');
+}
+
+// ── Champs et valeurs par défaut ──
+const CTL_CUR = ['EUR', 'USD', 'GBP', 'CZK', 'CHF', 'HKD'];
+const _ctlFx = c => { const x = _fxLatest(c).rate; return x ? +x.toFixed(6) : null; };
+const _ctlFx0 = c => c === 'EUR' ? 1 : _ctlFx(c);
+const _ctlN = (x, d) => Number(x).toLocaleString('fr-FR', { maximumFractionDigits: d == null ? 2 : d });
+// Achat automatique Trading 212 (monnaie de réserve) : dépôt CZK correspondant. miss = part que les dépôts déjà saisis (et le cashback) ne couvrent pas.
+function _ctlAuto(r) {
+  const a = x => parseFloat((String(x[11] || '').match(/achat automatique ([\d.]+) CZK/) || [])[1]) || 0;
+  if (r[1] !== 'Achat' || !a(r)) return null;
+  const s = _ctlState(), open = x => !s.ign[_ctlKey(x)] && s.done[_ctlKey(x)] !== _ctlStamp(x[0]);
+  const res = _ctlRows.find(x => x[0] === r[0] && x[1] === 'Dépôt' && x[3] === 'Monnaie de réserve' && x[6] === r[6]);
+  const part = a(r) * (1 - (+r[7] || 0) / +r[8]), gap = res && res[2] !== 'OK' && open(res) ? _r2(+res[8] - +res[7]) : 0, miss = _r2(Math.min(part, Math.max(gap, 0)));
+  const last = !_ctlRows.some(x => x !== r && x[0] === r[0] && x[6] === r[6] && x[2] !== 'OK' && a(x) && open(x));   // dernier achat automatique du jour à traiter
+  return { amt: _r2(miss || part), miss, res: res && gap > 0 && (last || miss >= gap - 1) ? res : null };
+}
+function _ctlTrade(r) {
+  const c = String(r[11] || ''), f = c.match(/commission ([\d.]+) ?([A-Z]{3})?/) || [];
+  return { px: parseFloat((c.match(/prix ([\d.]+)/) || [])[1]) || null, comm: parseFloat(f[1]) || 0, ccur: f[2] || r[10] || 'EUR' };
+}
+const _ctlF = {
+  date: v => ({ id: 'date', label: 'Date', type: 'date', val: v }), qty: v => ({ id: 'qty', label: 'Quantité', type: 'number', val: v }),
+  px: v => ({ id: 'px', label: 'Prix unitaire', type: 'number', val: v }), amount: v => ({ id: 'amount', label: 'Montant', type: 'number', val: v }),
+  cur: v => ({ id: 'cur', label: 'Devise', opts: CTL_CUR.includes(v) ? CTL_CUR : CTL_CUR.concat(v), val: v }), fx: c => ({ id: 'fx', label: 'Taux : 1 devise = ? EUR (ignoré si EUR)', type: 'number', val: _ctlFx0(c) }),
+  comm: v => ({ id: 'comm', label: 'Commission', type: 'number', val: v || '' }), ccur: v => ({ id: 'ccur', label: 'Devise de la commission', opts: CTL_CUR, val: v })
+};
+const _ctlCost = v => (v.qty > 0 && v.px >= 0 && v.fx > 0) ? 'Montant : ' + _ctlN(v.qty * v.px) + ' ' + v.cur + ' = ' + _ctlN(v.qty * v.px * v.fx) + ' €' : '';
+function _ctlBuyApply(x, v) {
+  x.date = v.date; x.qty = v.qty; x.pxAchat = v.px; x.currency = v.cur; x.fxRate = v.fx; x.cost = _r2(v.qty * v.px); x.costEur = _r2(v.qty * v.px * v.fx);
+  x.comm = v.comm > 0 ? _r2(v.comm) : null; x.commCur = v.ccur;
+}
+
+// ── ➕ Créer ──
+function ctlMake(i) {
+  const r = _ctlRows[i]; if (!r || !_ctlReady()) return;
+  const b = +r[8] || 0, d = +r[7] || 0, t = r[1] === 'Position' ? (b > d ? 'Achat' : 'Vente') : r[1], T = _ctlTrade(r), src = 'Relevé ' + r[0] + ' · ' + (r[11] || '');
+  if (r[1] === 'Position') {
+    const s = _ctlState(), p = _ctlRows.filter(x => ['Achat', 'Vente'].includes(x[1]) && x[2] !== 'OK' && x[5] === r[5] && x[0] === r[0] && !s.ign[_ctlKey(x)] && s.done[_ctlKey(x)] !== _ctlStamp(x[0]));
+    if (p.length) { alert('Traite d\'abord les ' + p.length + ' ligne(s) Achat / Vente de ce titre : elles expliquent sans doute cet écart de position.'); return; }
+    if (_ctlRows.some(x => x[1] === t && x[5] === r[5] && x[0] === r[0] && s.done[_ctlKey(x)] === _ctlStamp(x[0])) && !confirm('Tu viens de créer ou corriger une opération sur ce titre. L\'écart de position disparaîtra sans doute au prochain contrôle.\n\nCréer quand même une autre opération ?')) return;
+  }
+  const known = BOOK2_ROWS.find(x => r[5] && x.isin === r[5]) || _ctlClosed().find(x => r[5] && x.isin === r[5]);
+  if (t === 'Achat') {
+    const au = _ctlAuto(r), dep = v => au && v.dep === 'Oui';
+    return _ctlOpen({ row: r, title: '➕ Créer un achat' + (au ? ' automatique' : '') + ' — ' + r[0], ok: 'Créer', done: v => dep(v) ? 'Achat et dépôt créés' : 'Créé', also: v => dep(v) && au.res ? [au.res] : [],
+      info: (au ? [au.miss ? 'Investissement automatique : le dépôt correspondant est créé en même temps.' : 'Investissement automatique : déjà couvert par les dépôts saisis ou le cashback. Choisis « Oui » pour créer quand même un dépôt.'] : []).concat([src, known ? 'Le cash n\'est pas modifié.' : 'Nouveau titre : vérifie le ticker (format Yahoo, ex. VGWE.DE). Le cash n\'est pas modifié.']),
+      fields: [{ id: 'name', label: 'Nom', val: known ? known.name : r[3], wide: true }, { id: 'ticker', label: 'Ticker', val: known ? known.ticker : r[4] }, { id: 'isin', label: 'ISIN', val: r[5] },
+        { id: 'type', label: 'Type', opts: ['ETF', 'Action', 'Crypto'], val: (known && known.typeInv) || (/ETF|UCITS|Vanguard|iShares|Amundi|Xtrackers/i.test(r[3]) ? 'ETF' : 'Action') },
+        _ctlF.date(r[6]), _ctlF.qty(_r8(b - d)), _ctlF.px(T.px), _ctlF.cur(r[10] || 'EUR'), _ctlF.fx(r[10] || 'EUR'), _ctlF.comm(T.comm), _ctlF.ccur(T.ccur)].concat(au ? [{ id: 'dep', label: 'Créer aussi le dépôt', opts: ['Oui', 'Non'], val: au.miss ? 'Oui' : 'Non', wide: true },
+          { id: 'depAmt', label: 'Montant du dépôt (CZK)', type: 'number', val: au.amt }, { id: 'depFx', label: 'Taux : 1 CZK = ? EUR', type: 'number', val: _ctlFx('CZK') }] : []),
+      preview: v => 'Achat — ' + _ctlCost(v) + (dep(v) && v.depAmt > 0 ? '\nDépôt du ' + v.date.split('-').reverse().join('/') + ' : ' + _ctlN(v.depAmt) + ' CZK' + (v.depFx > 0 ? ' = ' + _ctlN(v.depAmt * v.depFx) + ' €' : '') : ''),
+      check: v => !dep(v) ? '' : !(v.depAmt > 0) ? 'montant du dépôt invalide' : !(v.depFx > 0) ? 'taux de change du dépôt requis' : '',
+      dup: v => BOOK2_ROWS.some(x => x.broker === r[0] && x.isin === v.isin && x.date === v.date && Math.abs(x.qty - v.qty) < 1e-6) ? 'Un achat identique existe déjà (même titre, date et quantité).'
+        : dep(v) && CASH_DATA.deposits.some(y => y.broker === r[0] && y.date === v.date && y.currency === 'CZK' && y.type === 'dépôt' && Math.abs(y.amount - v.depAmt) < 0.005) ? 'Un dépôt identique existe déjà à cette date.' : '',
+      run: v => {
+        const x = { isin: v.isin.toUpperCase(), ticker: v.ticker.toUpperCase(), name: v.name, broker: r[0], typeInv: v.type, taxe: null }; _ctlBuyApply(x, v);
+        // une ancienne ligne identique vendue ou supprimée serait retirée au rechargement (liste noire sold_rows)
+        let s = []; try { s = JSON.parse(localStorage.getItem('sold_rows') || '[]'); } catch(e) {}
+        const s2 = s.filter(y => !(y.ticker === x.ticker && y.date === x.date && Math.abs((+y.qty || 0) - x.qty) < 1e-4 && (!y.broker || y.broker === x.broker)));
+        if (s2.length !== s.length) localStorage.setItem('sold_rows', JSON.stringify(s2));
+        BOOK2_ROWS.push(x); ensureBook2Ids(); _persistExtraRows();
+        if (dep(v)) { CASH_DATA.deposits.push({ broker: r[0], type: 'dépôt', date: v.date, amount: _r2(v.depAmt), amountEur: _r2(v.depAmt * v.depFx), currency: 'CZK' }); cashSave(); }
+        if (!CURRENT_PRICES[x.ticker] && typeof autoUpdateNewTicker === 'function') setTimeout(() => autoUpdateNewTicker(x), 4000);
+      } });
+  }
+  if (t === 'Vente') {
+    const lots = v => BOOK2_ROWS.filter(x => _ctlSame(x, r) && x.date <= v.date).sort((p, q) => p.date < q.date ? -1 : p.date > q.date ? 1 : 0);
+    const plan = v => { let left = v.qty; const out = []; for (const x of lots(v)) { if (left <= 1e-9) break; const q = Math.min(x.qty, left); out.push({ x, q: _r8(q) }); left -= q; } return { out, left }; };
+    const eur = x => x.costEur != null ? x.costEur : (toEur(x.cost, x.currency) || 0);
+    return _ctlOpen({ row: r, title: '➕ Créer une vente — ' + (r[3] || r[4]), ok: 'Créer la vente', done: 'Créée',
+      info: [src, 'Les lots les plus anciens sont vendus en premier. Le cash n\'est pas modifié.'],
+      fields: [_ctlF.date(r[6]), _ctlF.qty(_r8(Math.abs(b - d))), _ctlF.px(T.px), _ctlF.cur(r[10] || 'EUR'), _ctlF.fx(r[10] || 'EUR'), _ctlF.comm(T.comm), _ctlF.ccur(T.ccur)],
+      preview: v => { if (!(v.qty > 0)) return ''; const p = plan(v), c = p.out.reduce((s, o) => s + eur(o.x) * o.q / o.x.qty, 0); return 'Lots : ' + p.out.map(o => _ctlN(o.q, 8) + ' du ' + o.x.date.split('-').reverse().join('/')).join(', ') + (v.px >= 0 && v.fx > 0 ? '\nVente ' + _ctlN(v.qty * v.px * v.fx) + ' € · coût ' + _ctlN(c) + ' € · P&L ' + _ctlN(v.qty * v.px * v.fx - c) + ' €' : ''); },
+      check: v => plan(v).left > 1e-6 ? 'tu n\'as que ' + _ctlN(lots(v).reduce((s, x) => s + x.qty, 0), 8) + ' titres à cette date' : '',
+      dup: v => _ctlClosed().filter(x => _ctlSame(x, r) && x.dateSell === v.date).reduce((s, x) => s + x.qty, 0) >= v.qty - 1e-6 && r[1] !== 'Vente' ? 'Une vente de ce titre existe déjà à cette date.' : '',
+      run: v => {
+        const cl = _ctlClosed(); let sold = []; try { sold = JSON.parse(localStorage.getItem('sold_rows') || '[]'); } catch(e) {}
+        plan(v).out.forEach((o, n) => {
+          const x = o.x, k = o.q / x.qty, full = eur(x), cost = _r2(full * k), sale = _r2(o.q * v.px * v.fx), part = o.q < x.qty - 1e-9;
+          cl.push({ name: x.name, ticker: x.ticker, isin: x.isin || '', broker: x.broker, dateAchat: x.date, dateSell: v.date, qty: o.q, pxAchat: x.pxAchat, currencyAchat: x.currency, pxVente: v.px, currencyVente: v.cur, fxVente: v.fx,
+            costEur: cost, saleEur: sale, pnl: _r2(sale - cost), pnlPct: cost ? _r2((sale - cost) / cost * 100) : 0, commAchat: _r2((x.comm || 0) * k), taxe: _r2((x.taxe || 0) * k), commVente: n === 0 && v.comm > 0 ? _r2(v.comm) : 0, currencyFrais: v.comm > 0 && n === 0 ? v.ccur : (x.commCur || x.currency || 'EUR') });
+          if (part) { x.qty = _r8(x.qty - o.q); if (x.cost != null) x.cost = _r2(x.cost * (1 - k)); x.costEur = _r2(full - cost); if (x.comm) x.comm = _r2(x.comm * (1 - k)); if (x.taxe) x.taxe = _r2(x.taxe * (1 - k)); }
+          else { sold.push({ ticker: x.ticker, date: x.date, qty: x.qty, broker: x.broker }); BOOK2_ROWS.splice(BOOK2_ROWS.indexOf(x), 1); }
+        });
+        localStorage.setItem('closed_positions', JSON.stringify(cl)); localStorage.setItem('sold_rows', JSON.stringify(sold)); _persistExtraRows();
+      } });
+  }
+  if (t === 'Dividende') return _ctlDivForm(r, null);
+  return _ctlDepForm(r, null, Math.abs(b) - Math.abs(d));
+}
+
+function _ctlDivForm(r, x) {
+  const c = String(r[11] || ''), net = +r[8], m = c.match(/brut (?:annoncé )?(-?[\d.]+)(?:, retenue (-?[\d.]+))? ?([A-Z]{3})?/) || [];
+  // IBKR : brut et retenue dans la devise. Trading 212 : seul le net reçu en EUR est sûr ; brut repris s'il est en EUR.
+  let brut = m[2] != null ? +m[1] : (m[3] === 'EUR' && +m[1] >= net ? +m[1] : net), known = BOOK2_ROWS.find(y => _ctlSame(y, r)) || _ctlClosed().find(y => _ctlSame(y, r)) || {};
+  if (r[8] === '' || r[8] == null) brut = x.brut;
+  const taxe = (r[8] === '' || r[8] == null) ? x.taxe : _r2(brut - net), cur = r[10] || 'EUR';
+  _ctlOpen({ row: r, title: (x ? '✏️ Corriger' : '➕ Créer') + ' un dividende — ' + (r[3] || r[4]), ok: x ? 'Corriger' : 'Créer le dividende', done: x ? 'Corrigé' : 'Créé',
+    info: ['Relevé ' + r[0] + ' · ' + c, 'Le cash n\'est pas modifié.'].concat(x ? ['Saisie actuelle : ' + x.date.split('-').reverse().join('/') + ', brut ' + _ctlN(x.brut) + ', retenue ' + _ctlN(x.taxe) + ', net ' + _ctlN(x.net) + ' ' + x.currency] : []),
+    fields: [_ctlF.date(x ? x.date : r[6]), _ctlF.cur(cur), { id: 'brut', label: 'Brut', type: 'number', val: _r2(brut) }, { id: 'taxe', label: 'Retenue à la source', type: 'number', val: taxe }, { ..._ctlF.fx(cur), val: x && x.currency === cur && x.fx ? x.fx : _ctlFx0(cur) }],
+    preview: v => 'Net : ' + _ctlN((v.brut || 0) - (v.taxe || 0)) + ' ' + v.cur + (v.fx > 0 ? ' = ' + _ctlN(((v.brut || 0) - (v.taxe || 0)) * v.fx) + ' €' : ''),
+    check: v => !(v.brut > 0) ? 'brut invalide' : (v.taxe || 0) < 0 || v.taxe > v.brut ? 'retenue invalide' : '',
+    dup: v => !x && DIVIDEND_DATA.some(y => _ctlSame(y, r) && y.date === v.date) ? 'Un dividende de ce titre existe déjà à cette date.' : '',
+    run: v => {
+      const tx = v.taxe || 0, y = x || { broker: r[0], name: known.name || r[3], ticker: known.ticker || r[4], isin: r[5], id: 'd' + Date.now() }, nt = +(v.brut - tx).toFixed(4);
+      Object.assign(y, { date: v.date, currency: v.cur, fx: v.fx, brut: _r2(v.brut), taxe: _r2(tx), net: nt, brutEur: _r2(v.brut * v.fx), taxeEur: _r2(tx * v.fx), netEur: _r2(nt * v.fx) });
+      if (!x) DIVIDEND_DATA.push(y); divSave();
+    },
+    del: x && r[2] === 'ABSENT CHEZ LE COURTIER' ? () => { DIVIDEND_DATA = DIVIDEND_DATA.filter(y => y.id !== x.id); divSave(); } : null });
+}
+function _ctlDepForm(r, x, amount) {
+  const out = r[1] === 'Retrait', w = out ? 'retrait' : 'dépôt';
+  _ctlOpen({ row: r, title: (x ? '✏️ Corriger' : '➕ Créer') + ' un ' + w + ' — ' + r[0], ok: x ? 'Corriger' : 'Créer le ' + w, done: x ? 'Corrigé' : 'Créé',
+    info: [(r[3] ? r[3] + ' · ' : '') + (r[11] || 'Relevé ' + r[0]), 'Le cash disponible n\'est pas modifié.'],
+    fields: [_ctlF.date(r[6]), _ctlF.amount(_r2(amount)), _ctlF.cur(r[10] || 'EUR'), { ..._ctlF.fx(r[10] || 'EUR'), val: x && x.amountEur && x.amount ? +(x.amountEur / x.amount).toFixed(6) : _ctlFx0(r[10] || 'EUR') }],
+    preview: v => v.amount > 0 && v.fx > 0 ? 'Soit ' + _ctlN(v.amount * v.fx) + ' €' : '',
+    dup: v => !x && r[2] !== 'ÉCART' && CASH_DATA.deposits.some(y => y.broker === r[0] && y.date === v.date && y.currency === v.cur && Math.abs(y.amount - v.amount) < 0.005 && y.type === w) ? 'Un ' + w + ' identique existe déjà.' : '',
+    run: v => {
+      const y = x || { broker: r[0], type: w };
+      Object.assign(y, { date: v.date, amount: _r2(v.amount), amountEur: v.cur === 'EUR' ? null : _r2(v.amount * v.fx), currency: v.cur });
+      if (!x) CASH_DATA.deposits.push(y); cashSave();
+    },
+    del: x ? () => { CASH_DATA.deposits.splice(CASH_DATA.deposits.indexOf(x), 1); cashSave(); } : null });
+}
+
+// ── ✏️ Corriger ──
+function ctlFix(i) {
+  const r = _ctlRows[i]; if (!r || !_ctlReady()) return;
+  const noB = r[2] === 'ABSENT CHEZ LE COURTIER', b = +r[8] || 0, T = _ctlTrade(r), src = 'Relevé ' + r[0] + ' · ' + (r[11] || ''), nf = 'Ligne introuvable dans le dashboard : elle a peut-être déjà été modifiée. Relance le contrôle.';
+  if (r[1] === 'Cash') {
+    const c = r[10], old = ((CASH_DATA.cash || {})[r[0]] || {})[c] || 0;
+    if (!String(r[3]).startsWith('Solde ')) {   // Trading 212 : total toutes devises en EUR ; l'écart (intérêts, cashback…) est ajouté au solde choisi
+      const bal = u => ((CASH_DATA.cash || {})[r[0]] || {})[u] || 0, conv = v => _r2(bal(v.cur) + v.delta / _ctlFx0(v.cur));
+      return _ctlOpen({ row: r, title: '✏️ Corriger le cash — ' + r[0], ok: 'Corriger', done: 'Corrigé', info: ['Total du relevé : ' + _ctlN(b) + ' € · dashboard : ' + _ctlN(+r[7]) + ' €.', 'L\'écart (intérêts, cashback…) est ajouté au solde de la devise choisie.'],
+        fields: [{ id: 'delta', label: 'Écart à ajouter (en EUR)', type: 'number', val: _r2(b - (+r[7] || 0)) }, { id: 'cur', label: 'Solde à modifier', opts: ['EUR', 'CZK'], val: 'EUR' }],
+        preview: v => isFinite(v.delta) && v.delta !== null ? 'Solde ' + v.cur + ' : ' + _ctlN(bal(v.cur)) + ' → ' + _ctlN(conv(v)) + ' ' + v.cur : '',
+        check: v => v.delta == null || !isFinite(conv(v)) ? 'montant invalide' : '',
+        run: v => { const n = conv(v); if (!CASH_DATA.cash) CASH_DATA.cash = {}; if (!CASH_DATA.cash[r[0]]) CASH_DATA.cash[r[0]] = {}; CASH_DATA.cash[r[0]][v.cur] = n; cashSave(); } });
+    }
+    return _ctlOpen({ row: r, title: '✏️ Corriger le cash — ' + r[0], ok: 'Corriger', done: 'Corrigé', info: ['Solde du relevé au ' + r[6].split('-').reverse().join('/') + '. S\'il y a eu un mouvement depuis, ajuste le montant.', 'Saisie actuelle : ' + _ctlN(old) + ' ' + c],
+      fields: [{ id: 'cash', label: 'Nouveau solde (' + c + ')', type: 'number', val: _r2(b), wide: true }], check: v => v.cash == null || isNaN(v.cash) ? 'solde invalide' : '',
+      run: v => { if (!CASH_DATA.cash) CASH_DATA.cash = {}; if (!CASH_DATA.cash[r[0]]) CASH_DATA.cash[r[0]] = {}; CASH_DATA.cash[r[0]][c] = _r2(v.cash); cashSave(); } });
+  }
+  if (r[1] === 'Dividende') { const x = noB ? _ctlDivs(r).find(y => y.date === r[6]) : _ctlDivs(r)[0]; return x ? _ctlDivForm(r, x) : alert(nf); }
+  if (r[1] === 'Dépôt' || r[1] === 'Retrait') { const x = _ctlDeps(r)[0]; return x ? _ctlDepForm(r, x, Math.abs(+r[7])) : alert(nf); }
+  if (r[1] === 'Achat') {
+    const L = _ctlLots(r), sold = _ctlClosed().filter(x => _ctlSame(x, r) && x.dateAchat === _ctlDashDate(r));
+    if (L.length !== 1 || sold.length) return alert(L.length + sold.length ? 'Cet achat est réparti sur ' + (L.length + sold.length) + ' lignes (dont ' + sold.length + ' déjà vendue(s)). Corrige la bonne ligne dans l\'onglet Éditer' + (sold.length ? ' ou Clôturées' : '') + (b > +r[7] ? ', ou utilise « Créer » pour ajouter la quantité manquante.' : '.') : nf);
+    const x = L[0];
+    return _ctlOpen({ row: r, title: '✏️ Corriger un achat — ' + x.name, ok: 'Corriger', done: 'Corrigé',
+      info: [noB ? 'Cette ligne n\'est pas dans le relevé ' + r[0] + '.' : src, 'Saisie actuelle : ' + x.date.split('-').reverse().join('/') + ', ' + _ctlN(x.qty, 8) + ' × ' + _ctlN(x.pxAchat, 4) + ' ' + x.currency + '. Le cash n\'est pas modifié.'],
+      fields: [_ctlF.date(noB ? x.date : r[6]), _ctlF.qty(noB ? x.qty : b), _ctlF.px(noB || !T.px || Math.abs(x.pxAchat / T.px - 1) < 1e-4 ? x.pxAchat : T.px), _ctlF.cur(x.currency || 'EUR'), { ..._ctlF.fx(x.currency || 'EUR'), val: x.currency === 'EUR' ? 1 : (x.fxRate || _ctlFx(x.currency)) }, _ctlF.comm(x.comm || (noB ? 0 : T.comm)), _ctlF.ccur(x.comm ? (x.commCur || 'EUR') : T.ccur)],
+      preview: _ctlCost, run: v => { _ctlBuyApply(x, v); x._modified = true; _persistExtraRows(); },
+      del: noB ? () => { let s = []; try { s = JSON.parse(localStorage.getItem('sold_rows') || '[]'); } catch(e) {} s.push({ ticker: x.ticker, date: x.date, qty: x.qty, broker: x.broker }); localStorage.setItem('sold_rows', JSON.stringify(s)); BOOK2_ROWS.splice(BOOK2_ROWS.indexOf(x), 1); _persistExtraRows(); } : null });
+  }
+  // Vente : date, prix et commission de tous les lots vendus ce jour-là ; la quantité se corrige dans Clôturées (elle change le portefeuille)
+  const S = _ctlSold(r); if (!S.length) return alert(nf);
+  if (noB || Math.abs(S.reduce((s, x) => s + x.qty, 0) - b) > 0.001) return alert(noB ? 'Cette vente n\'est pas dans le relevé. Vérifie-la dans l\'onglet Clôturées, où tu peux la modifier ou la supprimer.' : 'La quantité vendue est différente. ' + (b > +r[7] ? 'Utilise « Créer » pour ajouter la quantité manquante.' : 'Corrige-la dans l\'onglet Clôturées.'));
+  const px0 = S.reduce((s, x) => s + x.qty * x.pxVente, 0) / S.reduce((s, x) => s + x.qty, 0), cm = S.reduce((s, x) => s + (x.commVente || 0), 0), cv = S[0].currencyVente || 'EUR';
+  _ctlOpen({ row: r, title: '✏️ Corriger une vente — ' + S[0].name, ok: 'Corriger', done: 'Corrigée',
+    info: [src, 'Saisie actuelle : ' + S[0].dateSell.split('-').reverse().join('/') + ', prix ' + _ctlN(px0, 4) + ' ' + cv + ', ' + S.length + ' lot(s). Le cash n\'est pas modifié.'],
+    fields: [_ctlF.date(r[6]), _ctlF.px(T.px && Math.abs(px0 / T.px - 1) >= 1e-4 ? T.px : _r8(px0)), _ctlF.cur(cv), { ..._ctlF.fx(cv), val: S[0].fxVente || _ctlFx0(cv) }, { id: 'comm', label: 'Commission de vente (total)', type: 'number', val: _r2(cm || T.comm) || '' }],
+    run: v => {
+      const all = _ctlClosed(), D = _ctlDashDate(r); let n = 0;
+      all.filter(x => _ctlSame(x, r) && x.dateSell === D).forEach(x => {
+        const sale = _r2(x.qty * v.px * v.fx); Object.assign(x, { dateSell: v.date, pxVente: v.px, currencyVente: v.cur, fxVente: v.fx, saleEur: sale, pnl: _r2(sale - (x.costEur || 0)), pnlPct: x.costEur ? _r2((sale - x.costEur) / x.costEur * 100) : 0 });
+        if (Math.abs((v.comm || 0) - cm) > 0.004) x.commVente = n === 0 ? _r2(v.comm || 0) : 0; n++;
+      });
+      localStorage.setItem('closed_positions', JSON.stringify(all));
+    } });
+}
+function _ctlButtons(r, i, ign, done) {
+  const B = (t, fn, tip) => '<button class="sub-tab" style="padding:3px 8px;font-size:11px;margin:1px" onclick="' + fn + '" title="' + _infEsc(tip) + '">' + t + '</button>';
+  if (r[2] === 'OK') return '';
+  if (ign) return B('↩︎ Restaurer', 'ctlIgnore(' + i + ',true)', 'Afficher de nouveau cette ligne');
+  if (done) return '<span style="font-size:11px;color:var(--text2)">à confirmer au prochain contrôle</span>';
+  const c = _ctlCan(r), I = B('🙈 Ignorer', 'ctlIgnore(' + i + ')', 'Masquer cette ligne, maintenant et aux prochains contrôles');
+  if (['INFO', 'NON VÉRIFIÉ'].includes(r[2])) return I;
+  return (c.fix ? B('✏️ Corriger', 'ctlFix(' + i + ')', 'Corriger la ligne du dashboard avec le relevé') : '') + (c.make ? B('➕ Créer', 'ctlMake(' + i + ')', 'Créer l\'opération manquante') : '') + I
+    + (!c.fix && !c.make && c.why ? '<div style="font-size:11px;color:var(--text2);white-space:normal;max-width:190px">' + _infEsc(c.why) + '</div>' : '');
+}
 function renderControle() {
   const el = document.getElementById('controle'); if (!el) return;
   let V = []; try { V = JSON.parse(localStorage.getItem('brokers_ctrl') || '[]'); } catch(e) {}
   const e = _infEsc, hd = V.findIndex(r => r && r[0] === 'Courtier');
   const states = V.slice(0, Math.max(hd, 0)).filter(r => r && String(r[2] || '').startsWith('Relevé '));
-  const all = hd < 0 ? [] : V.slice(hd + 1).filter(r => r && r[2]);
-  const rows = all.filter(r => _ctlBrk === 'Tous' || r[0] === _ctlBrk);
+  const all = hd < 0 ? [] : V.slice(hd + 1).filter(r => r && r[2] && r[1] !== 'Cours');   // cours : non contrôlés, mis à jour deux fois par jour
+  _ctlRows = all;
+  const S = _ctlState(), isIgn = r => r[2] !== 'OK' && !!S.ign[_ctlKey(r)], isDone = r => r[2] !== 'OK' && !!S.done[_ctlKey(r)] && S.done[_ctlKey(r)] === _ctlStamp(r[0]);
+  const mineB = all.filter(r => _ctlBrk === 'Tous' || r[0] === _ctlBrk), nIgn = mineB.filter(isIgn).length;
+  if (!nIgn) _ctlShowIgn = false;
+  const rows = mineB.filter(r => isIgn(r) === _ctlShowIgn);
   let h = '<h2 style="font-size:18px;font-weight:700;margin:0 0 4px">🔎 Contrôle quotidien — courtiers et dashboard</h2>';
   if (_ctlErr) h += '<p class="section-desc" style="color:#e06c6c">' + e(_ctlErr) + '</p>';
   if (!states.length) {
     el.innerHTML = h + '<p class="section-desc">Aucun relevé pour l\'instant. Il est écrit chaque matin (mardi à samedi) dans l\'onglet « Brokers » du Google Sheet ; connecte-toi à Google Sheets pour le lire.</p>'; return;
   }
-  const isBad = r => !['OK', 'NON VÉRIFIÉ', 'INFO'].includes(r[2]);
-  const col = r => isBad(r) ? '#e06c6c' : r[2] === 'OK' ? '#4caf82' : r[2] === 'INFO' ? 'var(--text2)' : '#d99a2b';
+  const isBad = r => !isDone(r) && !['OK', 'NON VÉRIFIÉ', 'INFO'].includes(r[2]);
+  const col = r => isDone(r) ? '#2563eb' : isBad(r) ? '#e06c6c' : r[2] === 'OK' ? '#4caf82' : r[2] === 'INFO' ? 'var(--text2)' : '#d99a2b';
   states.forEach(t => {
     const nm = String(t[2]).replace('Relevé ', ''), inf = String(t[4] || ''), P = (x, c) => '<p style="font-size:13px;margin:0 0 6px;color:' + c + '">' + x + '</p>';
     if (inf === 'non relié') { h += P('<b>' + e(nm) + '</b> : pas encore relié (secrets GitHub absents).', 'var(--text2)'); return; }
@@ -6271,19 +6584,20 @@ function renderControle() {
   if (brks.length > 1) h += '<div class="sub-tabs" style="margin-bottom:10px">' + ['Tous'].concat(brks).map(b => '<button class="sub-tab' + (_ctlBrk === b ? ' active' : '') + '" onclick="ctlSet(null,null,\'' + e(b) + '\')">' + (b === 'Tous' ? 'Tous les courtiers' : e(b)) + '</button>').join('') + '</div>';
   h += '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px">';
   Object.keys(CTL_CATS).forEach(k => {
-    const x = rows.filter(r => CTL_CATS[k].includes(r[1]) && r[2] !== 'INFO'), b = x.filter(isBad).length, na = x.filter(r => r[2] === 'NON VÉRIFIÉ').length;
+    const x = rows.filter(r => CTL_CATS[k].includes(r[1]) && r[2] !== 'INFO' && !isIgn(r)), b = x.filter(isBad).length, na = x.filter(r => r[2] === 'NON VÉRIFIÉ').length;
     const c = b ? '#e06c6c' : na ? '#d99a2b' : x.length ? '#4caf82' : 'var(--text2)';
     h += '<div class="kpi" role="button" tabindex="0" onkeydown="if(event.key===\'Enter\')this.click()" onclick="ctlSet(\'' + k + '\')" style="cursor:pointer' + (_ctlCat === k ? ';outline:2px solid #2563eb' : '') + '"><div style="font-size:12px;color:var(--text2)">' + k + '</div><div style="font-size:18px;font-weight:700;color:' + c + '">'
       + (!x.length ? 'Aucune ligne' : b ? b + ' écart' + (b > 1 ? 's' : '') : na ? na + ' non vérifié' + (na > 1 ? 's' : '') : 'OK') + '</div><div style="font-size:12px;color:var(--text2)">' + x.length + ' contrôle' + (x.length > 1 ? 's' : '') + '</div></div>';
   });
   const btn = (t, on, act) => '<button class="sub-tab' + (on ? ' active' : '') + '" onclick="' + act + '">' + t + '</button>';
-  h += '</div><div class="sub-tabs" style="margin-bottom:10px">' + btn('Toutes les catégories', _ctlCat === 'Tout', "ctlSet('Tout')") + btn('Écarts seulement', _ctlBad, 'ctlSet(null,' + !_ctlBad + ')') + '</div>';
+  h += '</div><div class="sub-tabs" style="margin-bottom:10px">' + btn('Toutes les catégories', _ctlCat === 'Tout', "ctlSet('Tout')") + btn('Écarts seulement', _ctlBad, 'ctlSet(null,' + !_ctlBad + ')') + (nIgn ? btn('🙈 Ignorés (' + nIgn + ')', _ctlShowIgn, '_ctlShowIgn=!_ctlShowIgn;renderControle()') : '') + (_ctlUndo ? btn('↶ Annuler la dernière action', false, 'ctlUndo()') : '') + '</div>'
+    + (_ctlMsg ? '<p role="status" style="font-size:13px;margin:0 0 10px;color:' + _ctlMsg.c + '">' + e(_ctlMsg.t) + '</p>' : '');
   const show = rows.filter(r => (_ctlCat === 'Tout' || CTL_CATS[_ctlCat].includes(r[1])) && (!_ctlBad || isBad(r)));
   const n = (v, t) => (v === '' || v == null) ? '—' : Number(v).toLocaleString('fr-FR', { minimumFractionDigits: ['Cash', 'Dividende', 'Dépôt', 'Retrait'].includes(t) ? 2 : 0, maximumFractionDigits: ['Achat', 'Vente'].includes(t) ? 8 : 4 });
   const R = 'text-align:right;font-family:\'DM Mono\',monospace;white-space:nowrap';
-  h += '<div class="card" style="overflow-x:auto"><table style="width:100%;border-collapse:collapse"><thead><tr><th>Statut</th><th>Courtier</th><th>Type</th><th>Titre</th><th>Date</th><th style="text-align:right">Dashboard</th><th style="text-align:right">Relevé</th><th style="text-align:right">Écart</th><th>Devise</th><th>Détail</th></tr></thead><tbody>'
-    + (show.length ? show.map(r => '<tr style="border-bottom:1px solid var(--border)"><td style="padding:7px 10px;white-space:nowrap;font-weight:600;color:' + col(r) + '">' + e(r[2]) + '</td><td style="padding:7px 10px;white-space:nowrap">' + e(r[0]) + '</td><td style="padding:7px 10px">' + e(r[1]) + '</td><td style="padding:7px 10px"><b>' + e(r[3] || '—') + '</b> <span style="color:var(--text2);font-size:12px">' + e(r[4]) + '</span></td><td style="padding:7px 10px;white-space:nowrap">' + e(String(r[6] || '').split('-').reverse().join('/')) + '</td><td style="padding:7px 10px;' + R + '">' + n(r[7], r[1]) + '</td><td style="padding:7px 10px;' + R + '">' + n(r[8], r[1]) + '</td><td style="padding:7px 10px;' + R + '">' + n(r[9], r[1]) + '</td><td style="padding:7px 10px">' + e(r[10]) + '</td><td style="padding:7px 10px;font-size:12px;color:var(--text2)">' + e(r[11]) + '</td></tr>').join('')
-      : '<tr><td colspan="10" style="padding:14px;color:var(--text2)">' + (_ctlBad ? 'Aucun écart dans cette sélection.' : 'Aucune ligne dans cette sélection.') + '</td></tr>') + '</tbody></table></div>';
+  h += '<div class="card" style="overflow-x:auto"><table style="width:100%;border-collapse:collapse"><thead><tr><th>Statut</th><th>Action</th><th>Courtier</th><th>Type</th><th>Titre</th><th>Date</th><th style="text-align:right">Dashboard</th><th style="text-align:right">Relevé</th><th style="text-align:right">Écart</th><th>Devise</th><th>Détail</th></tr></thead><tbody>'
+    + (show.length ? show.map(r => '<tr style="border-bottom:1px solid var(--border)"><td style="padding:7px 10px;white-space:nowrap;font-weight:600;color:' + col(r) + '">' + e(isDone(r) ? 'TRAITÉ' : r[2]) + '</td><td style="padding:5px 8px;white-space:nowrap">' + _ctlButtons(r, all.indexOf(r), isIgn(r), isDone(r)) + '</td><td style="padding:7px 10px;white-space:nowrap">' + e(r[0]) + '</td><td style="padding:7px 10px">' + e(r[1]) + '</td><td style="padding:7px 10px"><b>' + e(r[3] || '—') + '</b> <span style="color:var(--text2);font-size:12px">' + e(r[4]) + '</span></td><td style="padding:7px 10px;white-space:nowrap">' + e(String(r[6] || '').split('-').reverse().join('/')) + '</td><td style="padding:7px 10px;' + R + '">' + n(r[7], r[1]) + '</td><td style="padding:7px 10px;' + R + '">' + n(r[8], r[1]) + '</td><td style="padding:7px 10px;' + R + '">' + n(r[9], r[1]) + '</td><td style="padding:7px 10px">' + e(r[10]) + '</td><td style="padding:7px 10px;font-size:12px;color:var(--text2)">' + e(r[11]) + '</td></tr>').join('')
+      : '<tr><td colspan="11" style="padding:14px;color:var(--text2)">' + (_ctlBad ? 'Aucun écart dans cette sélection.' : 'Aucune ligne dans cette sélection.') + '</td></tr>') + '</tbody></table></div>';
   el.innerHTML = h;
 }
 async function gsLoadNews() {
