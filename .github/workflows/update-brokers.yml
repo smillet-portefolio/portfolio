@@ -1,18 +1,26 @@
-name: Relevé courtiers IBKR (mar-sam matin)
+name: Relevé courtiers IBKR + Trading 212 (mar-sam matin)
 
 # À placer dans le repo sous : .github/workflows/update-brokers.yml
 # Fichier nécessaire à la racine du repo : update_brokers_gsheet.py
 # Secrets du repo (Settings → Secrets and variables → Actions) :
 #   IBKR_FLEX_TOKEN         jeton Flex Web Service (lecture seule, valable 1 an maximum)
 #   IBKR_FLEX_QUERY_ID      numéro du rapport Flex Query
+#   T212_API_KEY            clé API Trading 212 (lecture seule, sans passage d'ordres)
+#   T212_API_SECRET         code secret de cette clé
 #   GOOGLE_SERVICE_ACCOUNT  déjà présent
 # IBKR publie le relevé de la veille après la clôture : passage du mardi au samedi matin.
+
+#
+# Déclencheurs :
+#   1) repository_dispatch (PRINCIPAL) : cron-job.org, mardi-samedi à 07:30 heure de Prague, event_type = "brokers"
+#   2) schedule (SECOURS) : cron UTC. Un double passage est sans effet néfaste (l'onglet est réécrit).
+#   3) workflow_dispatch : lancement manuel.
 
 on:
   repository_dispatch:
     types: [brokers]
   schedule:
-    - cron: '30 6 * * 2-6'    # 7h30 Prague (hiver) / 8h30 (été) ; GitHub peut avoir du retard
+    - cron: '30 7 * * 2-6'    # secours : 8h30 Prague (hiver) / 9h30 (été) ; GitHub peut avoir du retard
   workflow_dispatch:
 
 permissions:
@@ -32,9 +40,11 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install google-auth google-api-python-client
-      - name: Relevé IBKR → onglet Brokers
+      - name: Relevés courtiers → onglet Brokers
         env:
           IBKR_FLEX_TOKEN: ${{ secrets.IBKR_FLEX_TOKEN }}
           IBKR_FLEX_QUERY_ID: ${{ secrets.IBKR_FLEX_QUERY_ID }}
+          T212_API_KEY: ${{ secrets.T212_API_KEY }}
+          T212_API_SECRET: ${{ secrets.T212_API_SECRET }}
           GOOGLE_SERVICE_ACCOUNT: ${{ secrets.GOOGLE_SERVICE_ACCOUNT }}
         run: python update_brokers_gsheet.py
