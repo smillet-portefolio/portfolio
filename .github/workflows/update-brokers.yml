@@ -1,0 +1,38 @@
+name: Relevé courtiers IBKR (mar-sam matin)
+
+# À placer dans le repo sous : .github/workflows/update-brokers.yml
+# Fichier nécessaire à la racine du repo : update_brokers_gsheet.py
+# Secrets du repo (Settings → Secrets and variables → Actions) :
+#   IBKR_FLEX_TOKEN         jeton Flex Web Service (lecture seule, valable 1 an maximum)
+#   IBKR_FLEX_QUERY_ID      numéro du rapport Flex Query
+#   GOOGLE_SERVICE_ACCOUNT  déjà présent
+# IBKR publie le relevé de la veille après la clôture : passage du mardi au samedi matin.
+
+on:
+  schedule:
+    - cron: '30 6 * * 2-6'    # 7h30 Prague (hiver) / 8h30 (été) ; GitHub peut avoir du retard
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-brokers
+  cancel-in-progress: false
+
+jobs:
+  brokers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install google-auth google-api-python-client
+      - name: Relevé IBKR → onglet Brokers
+        env:
+          IBKR_FLEX_TOKEN: ${{ secrets.IBKR_FLEX_TOKEN }}
+          IBKR_FLEX_QUERY_ID: ${{ secrets.IBKR_FLEX_QUERY_ID }}
+          GOOGLE_SERVICE_ACCOUNT: ${{ secrets.GOOGLE_SERVICE_ACCOUNT }}
+        run: python update_brokers_gsheet.py
