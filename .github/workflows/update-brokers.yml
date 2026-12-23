@@ -9,7 +9,7 @@ name: Relevé courtiers IBKR (mar-sam matin)
 # IBKR publie le relevé de la veille après la clôture : passage du mardi au samedi matin.
 
 on:
-  branch_protection_rule: repository_dispatch:
+  repository_dispatch:
     types: [brokers]
   schedule:
     - cron: '30 6 * * 2-6'    # 7h30 Prague (hiver) / 8h30 (été) ; GitHub peut avoir du retard
