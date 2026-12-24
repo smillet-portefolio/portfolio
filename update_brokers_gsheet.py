@@ -27,7 +27,7 @@ T212, T212_HOST = "TRADING 212", "https://live.trading212.com"
 FLEX = "https://ndcdyn.interactivebrokers.com/AccountManagement/FlexWebService/"
 RETRY = {"1001", "1003", "1004", "1005", "1006", "1007", "1008", "1009", "1017", "1018", "1019", "1021"}  # temporaires
 HEAD = ["Courtier", "Type", "Statut", "Titre", "Ticker", "ISIN", "Date", "Dashboard", "Courtier (relevé)", "Écart",
-        "Devise", "Commentaire"]
+        "Devise", "Commentaire", "Ordres"]
 OK, DIFF, NO_DASH, NO_BRK, NA = "OK", "ÉCART", "ABSENT DU DASHBOARD", "ABSENT CHEZ LE COURTIER", "NON VÉRIFIÉ"
 INFO = "INFO"
 QTY_TOL, CASH_TOL, DAYS = 0.001, 0.05, 7
@@ -68,7 +68,7 @@ def read_rates():
 
 
 def read_tab():
-    try: return svc().values().get(spreadsheetId=SHEET_ID, range=f"{TAB}!A:L", valueRenderOption="UNFORMATTED_VALUE").execute().get("values", [])
+    try: return svc().values().get(spreadsheetId=SHEET_ID, range=f"{TAB}!A:M", valueRenderOption="UNFORMATTED_VALUE").execute().get("values", [])
     except Exception: return []                             # l'onglet n'existe pas encore
 
 
@@ -79,7 +79,7 @@ def write_tab(values):
     if TAB not in tabs:
         api.batchUpdate(spreadsheetId=SHEET_ID,
                         body={"requests": [{"addSheet": {"properties": {"title": TAB}}}]}).execute()
-    api.values().clear(spreadsheetId=SHEET_ID, range=f"{TAB}!A:L").execute()
+    api.values().clear(spreadsheetId=SHEET_ID, range=f"{TAB}!A:M").execute()
     api.values().update(spreadsheetId=SHEET_ID, range=f"{TAB}!A1", valueInputOption="RAW",
                         body={"values": values}).execute()
 
@@ -291,11 +291,13 @@ def t212_parse(raw, denied, start, end, rates):
         k = ((i.get("isin") or o.get("ticker") or "").upper(), t212_day(f.get("filledAt")),
              "Vente" if o.get("side") == "SELL" or q < 0 else "Achat")
         e = b["trades"].setdefault(k, {"name": i.get("name"), "sym": o.get("ticker"), "isin": i.get("isin") or "", "cur": cur,
-                                       "qty": 0.0, "amt": 0.0, "comm": 0.0, "auto": 0.0, "ccur": w.get("currency")})
-        e["qty"] += abs(q); e["amt"] += abs(q) * px; e["comm"] += sum(abs(num(t.get("quantity"))) for t in w.get("taxes") or [])
+                                       "qty": 0.0, "amt": 0.0, "comm": 0.0, "auto": 0.0, "ccur": w.get("currency"), "lots": {}})
+        e["qty"] += abs(q); e["amt"] += abs(q) * px; fee = sum(abs(num(t.get("quantity"))) for t in w.get("taxes") or []); e["comm"] += fee
+        lot = e["lots"].setdefault(o.get("id") or f"n{len(e['lots'])}", [0.0, 0.0, 0.0, 0.0])      # un ordre = une ligne du dashboard
+        lot[0] += abs(q); lot[1] += abs(q) * px; lot[2] += fee
         # Achat automatique payé en CZK (monnaie de réserve) : montant débité
         if k[2] == "Achat" and w.get("currency") == "CZK" and ("AUTOINVEST" in str(o.get("initiatedFrom")) or abs(q) < 1):
-            czk = t212_czk(o, w, abs(q) * px, cur, rates); b["auto"][k[1]] += czk; e["auto"] += czk
+            czk = t212_czk(o, w, abs(q) * px, cur, rates); b["auto"][k[1]] += czk; e["auto"] += czk; lot[3] += czk
     for x in raw.get("Dividends") or []:
         i = x.get("instrument") or {}
         eur = num(x.get("amountInEuro")) or num(x.get("amount")) * rates.get(x.get("currency"), 0)
@@ -396,6 +398,8 @@ def compare(b, d):
                 dpx = e["amt"] / e["qty"] if e["qty"] else 0
                 if px and abs(dpx / px - 1) > 0.005: st = DIFF; note.append(f"prix dashboard {dpx:.4f}")
             add(k[2], st, k[0], t, k[1], e and e["qty"], t["qty"], t["cur"], " · ".join(note), 8)
+            if k[2] == "Achat" and t.get("lots"):       # colonne Ordres : [quantité, prix, frais, montant CZK] de chaque ordre, lu par « Créer »
+                out[-1].append(json.dumps([[round(q, 8), round(a / q, 4), round(f, 2), round(z, 2)] for q, a, f, z in t["lots"].values()], separators=(",", ":")))
         for k, e in left.items():
             add(k[2], NO_BRK, k[0], None, k[1], e["qty"], None, cur.get(k[0]), f"prix dashboard {e['amt'] / e['qty'] if e['qty'] else 0:.4f}", 8)
 
@@ -527,7 +531,7 @@ def main():
             print(f"❌ {broker} : {msg}")
             p = next((r for r in old if len(r) > 3 and r[2] == "Relevé " + broker), ["", "", "", ""])
             states.append(["Mise à jour", p[1], "Relevé " + broker, p[3], f"ÉCHEC du {now_prague():%Y-%m-%d %H:%M} : {msg}"])
-            rows += [(r + [""] * 12)[:12] for r in old if len(r) > 2 and r[0] == broker]
+            rows += [(r + [""] * 13)[:13] for r in old if len(r) > 2 and r[0] == broker]
     values = sheet_values(states, rows)
     if a.dry_run:
         for r in values: print(" | ".join(map(str, r)))

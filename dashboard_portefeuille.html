@@ -3905,7 +3905,7 @@ const BOOK2_ROWS = [
   try {
     const sold = JSON.parse(localStorage.getItem('sold_rows') || '[]');
     sold.forEach(s => {
-      const idx = BOOK2_ROWS.findIndex(r => r.ticker === s.ticker && r.date === s.date && Math.abs((+r.qty||0)-(+s.qty||0))<1e-4 && (s.broker ? r.broker === s.broker : true));
+      const idx = BOOK2_ROWS.findIndex(r => r.ticker === s.ticker && r.date === s.date && Math.abs((+r.qty||0)-(+s.qty||0))<1e-4*Math.min(1,Math.abs(+s.qty||0)) && (s.broker ? r.broker === s.broker : true));
       if (idx !== -1) BOOK2_ROWS.splice(idx, 1);
     });
   } catch(e){}
@@ -4349,8 +4349,8 @@ function buildPosTable(rebuild) {
       <td class="mono" style="text-align:right;padding:6px 14px">${fmtN(r.pxAchat)}</td>
       <td class="mono" style="text-align:right;padding:6px 14px">${Math.round(r.cost).toLocaleString('fr')} ${r.currency}</td>
       <td id="costeur-${i}" class="mono" style="text-align:right;padding:6px 14px;color:var(--text2)">${row.costEur ? Math.round(row.costEur).toLocaleString('fr') + ' €' : '—'}</td>
-      <td class="mono" style="text-align:right;padding:6px 14px;color:var(--text2)"${row.commUcEur>0?` title="dont ${Math.round(row.commUcEur).toLocaleString('fr')} € de frais UC (parts prélevées)"`:''}>${row.commUcEur>0 ? (Math.round(((row.comm!=null?(mainToEur(row.comm, r.commCur||r.currency)||0):0)+row.commUcEur))).toLocaleString('fr')+' €' : (row.comm!=null?Math.round(row.comm).toLocaleString('fr')+' '+({EUR:'€',USD:'$',GBP:'£',CZK:'Kč'}[r.commCur||r.currency]||r.commCur||r.currency||'€'):'—')}</td>
-      <td class="mono" style="text-align:right;padding:6px 14px;color:var(--text2)">${row.taxe!=null?Math.round(row.taxe).toLocaleString('fr')+' '+({EUR:'€',USD:'$',GBP:'£',CZK:'Kč'}[r.commCur||r.currency]||r.commCur||r.currency||'€'):'—'}</td>
+      <td class="mono" style="text-align:right;padding:6px 14px;color:var(--text2)"${row.commUcEur>0?` title="dont ${Math.round(row.commUcEur).toLocaleString('fr')} € de frais UC (parts prélevées)"`:''}>${row.commUcEur>0 ? (Math.round(((row.comm!=null?(mainToEur(row.comm, r.commCur||r.currency)||0):0)+row.commUcEur))).toLocaleString('fr')+' €' : (row.comm!=null?row.comm.toLocaleString('fr',{maximumFractionDigits:Math.abs(row.comm)<10?2:0})+' '+({EUR:'€',USD:'$',GBP:'£',CZK:'Kč'}[r.commCur||r.currency]||r.commCur||r.currency||'€'):'—')}</td>
+      <td class="mono" style="text-align:right;padding:6px 14px;color:var(--text2)">${row.taxe!=null?row.taxe.toLocaleString('fr',{maximumFractionDigits:Math.abs(row.taxe)<10?2:0})+' '+({EUR:'€',USD:'$',GBP:'£',CZK:'Kč'}[r.commCur||r.currency]||r.commCur||r.currency||'€'):'—'}</td>
       <td id="px-${i}"      class="mono" style="text-align:right;padding:6px 14px;color:var(--text2)">${row.pxActuel != null ? fmtN(row.pxActuel) : '—'}</td>
       <td id="val-${i}"     class="mono" style="text-align:right;padding:6px 14px;color:var(--text2)">${fmtE(row.valEur)}</td>
       <td id="pnl-${i}"     class="mono" style="text-align:right;padding:6px 14px;font-weight:600;color:${colP(row.pnl)}">${fmtE(row.pnl)}</td>
@@ -6237,7 +6237,7 @@ const CTL_CATS = { 'Cash': ['Cash'], 'Achats / ventes': ['Achat', 'Vente'], 'Div
 async function gsLoadBrokers() {
   if (!_gsToken) return;
   try {
-    const res = await gsRequest('GET', '/values/Brokers!A:L?valueRenderOption=UNFORMATTED_VALUE');
+    const res = await gsRequest('GET', '/values/Brokers!A:M?valueRenderOption=UNFORMATTED_VALUE');
     _gsRawSetItem('brokers_ctrl', JSON.stringify(res.values || [])); _ctlErr = '';
   } catch(e) { _ctlErr = 'Lecture de l\'onglet « Brokers » impossible : les données affichées sont celles de la dernière lecture.'; console.warn('gsLoadBrokers:', e); }
   renderControle();
@@ -6382,7 +6382,7 @@ function _ctlAuto(r) {
   if (r[1] !== 'Achat' || !a(r)) return null;
   const s = _ctlState(), open = x => !s.ign[_ctlKey(x)] && s.done[_ctlKey(x)] !== _ctlStamp(x[0]);
   const res = _ctlRows.find(x => x[0] === r[0] && x[1] === 'Dépôt' && x[3] === 'Monnaie de réserve' && x[6] === r[6]);
-  const part = a(r) * (1 - (+r[7] || 0) / +r[8]), gap = res && res[2] !== 'OK' && open(res) ? _r2(+res[8] - +res[7]) : 0, miss = _r2(Math.min(part, Math.max(gap, 0)));
+  const q = _ctlOrders(r), part = q && q.every(o => o[3] > 0) ? q.reduce((n, o) => n + o[3], 0) : a(r) * (1 - (+r[7] || 0) / +r[8]), gap = res && res[2] !== 'OK' && open(res) ? _r2(+res[8] - +res[7]) : 0, miss = _r2(Math.min(part, Math.max(gap, 0)));
   const last = !_ctlRows.some(x => x !== r && x[0] === r[0] && x[6] === r[6] && x[2] !== 'OK' && a(x) && open(x));   // dernier achat automatique du jour à traiter
   return { amt: _r2(miss || part), miss, res: res && gap > 0 && (last || miss >= gap - 1) ? res : null };
 }
@@ -6404,6 +6404,24 @@ function _ctlBuyApply(x, v) {
 
 // ── ➕ Créer ──
 // Opération saisie en partie : prix et commission de la seule quantité manquante (relevé du jour moins lignes déjà saisies)
+// Ordres du relevé (Trading 212) pas encore saisis : [[quantité, prix, frais, CZK], …], ou null si on ne peut pas les identifier
+function _ctlOrders(r) {
+  let L; try { L = JSON.parse(r[12] || '[]'); } catch(e) { return null; }
+  if (r[1] !== 'Achat' || !Array.isArray(L) || !L.length) return null;
+  const need = (+r[8] || 0) - (+r[7] || 0), sum = a => a.reduce((s, x) => s + x[0], 0), rest = L.slice(), D = _ctlDashDate(r);
+  _ctlLots(r).concat(_ctlClosed().filter(x => _ctlSame(x, r) && x.dateAchat === D)).forEach(x => { const i = rest.findIndex(o => Math.abs(o[0] - x.qty) < 1e-8); if (i >= 0) rest.splice(i, 1); });
+  if (Math.abs(sum(rest) - need) < 1e-7) return rest;
+  if (L.length > 16) return null;                       // lignes saisies par jour : on cherche les ordres dont la somme fait la quantité manquante
+  for (let m = 1; m < 1 << L.length; m++) { const a = L.filter((x, i) => m >> i & 1); if (Math.abs(sum(a) - need) < 1e-7) return a; }
+  return null;
+}
+// Dépôt CZK d'un achat automatique : cumulé avec celui du même jour s'il existe
+const _ctlDayDep = (r, date) => CASH_DATA.deposits.find(y => y.broker === r[0] && y.date === date && y.currency === 'CZK' && y.type === 'dépôt' && y.amount < 2000);
+function _ctlAddDep(r, date, amount, fx) {
+  const y = _ctlDayDep(r, date), eur = _r2(amount * fx);
+  if (y) { y.amountEur = _r2((y.amountEur != null ? y.amountEur : y.amount * fx) + eur); y.amount = _r2(y.amount + amount); }
+  else CASH_DATA.deposits.push({ broker: r[0], type: 'dépôt', date, amount: _r2(amount), amountEur: eur, currency: 'CZK' });
+}
 function _ctlRest(r, T) {
   const b = +r[8] || 0, d = +r[7] || 0; if (!['Achat', 'Vente'].includes(r[1]) || !(d > 0 && b > d) || !T.px) return T;
   const D = _ctlDashDate(r), L = r[1] === 'Vente' ? _ctlSold(r).map(x => [x.qty, x.pxVente, x.commVente, x.currencyFrais])
@@ -6422,26 +6440,29 @@ function ctlMake(i) {
   }
   const known = BOOK2_ROWS.find(x => r[5] && x.isin === r[5]) || _ctlClosed().find(x => r[5] && x.isin === r[5]);
   if (t === 'Achat') {
-    const au = _ctlAuto(r), dep = v => au && v.dep === 'Oui';
-    return _ctlOpen({ row: r, title: '➕ Créer un achat' + (au ? ' automatique' : '') + ' — ' + r[0], ok: 'Créer', done: v => dep(v) ? 'Achat et dépôt créés' : 'Créé', also: v => dep(v) && au.res ? [au.res] : [],
-      info: (au ? [au.miss ? 'Investissement automatique : le dépôt correspondant est créé en même temps.' : 'Investissement automatique : déjà couvert par les dépôts saisis ou le cashback. Choisis « Oui » pour créer quand même un dépôt.'] : []).concat([src, known ? 'Le cash n\'est pas modifié.' : 'Nouveau titre : vérifie le ticker (format Yahoo, ex. VGWE.DE). Le cash n\'est pas modifié.']),
+    const au = _ctlAuto(r), dep = v => au && v.dep === 'Oui', ord = _ctlOrders(r), many = ord && ord.length > 1 ? ord : null;   // une ligne par ordre
+    if (ord && ord.length === 1) { T.px = ord[0][1]; T.comm = ord[0][2]; }
+    const rowsOf = v => many ? many.map(o => ({ ...v, qty: o[0], px: o[1], comm: o[2], ccur: T.ccur })) : [v];
+    const depTxt = v => { const y = _ctlDayDep(r, v.date); return '\nDépôt du ' + v.date.split('-').reverse().join('/') + ' : ' + _ctlN(v.depAmt) + ' CZK' + (v.depFx > 0 ? ' = ' + _ctlN(v.depAmt * v.depFx) + ' €' : '') + (y ? ', ajouté au dépôt déjà saisi ce jour-là (' + _ctlN(y.amount) + ' → ' + _ctlN(y.amount + v.depAmt) + ' CZK)' : ''); };
+    return _ctlOpen({ row: r, title: '➕ Créer un achat' + (au ? ' automatique' : '') + ' — ' + r[0], ok: 'Créer', done: v => (many ? many.length + ' achats' : 'Achat') + (dep(v) ? ' et dépôt créés' : many ? ' créés' : ' créé'), also: v => dep(v) && au.res ? [au.res] : [],
+      info: (many ? [many.length + ' ordres dans la journée : une ligne est créée pour chacun.'] : []).concat(au ? [au.miss ? 'Investissement automatique : le dépôt correspondant est créé en même temps.' : 'Investissement automatique : déjà couvert par les dépôts saisis ou le cashback. Choisis « Oui » pour créer quand même un dépôt.'] : []).concat([src, known ? 'Le cash n\'est pas modifié.' : 'Nouveau titre : vérifie le ticker (format Yahoo, ex. VGWE.DE). Le cash n\'est pas modifié.']),
       fields: [{ id: 'name', label: 'Nom', val: known ? known.name : r[3], wide: true }, { id: 'ticker', label: 'Ticker', val: known ? known.ticker : r[4] }, { id: 'isin', label: 'ISIN', val: r[5] },
         { id: 'type', label: 'Type', opts: ['ETF', 'Action', 'Crypto'], val: (known && known.typeInv) || (/ETF|UCITS|Vanguard|iShares|Amundi|Xtrackers/i.test(r[3]) ? 'ETF' : 'Action') },
-        _ctlF.date(r[6]), _ctlF.qty(_r8(b - d)), _ctlF.px(T.px), _ctlF.cur(r[10] || 'EUR'), _ctlF.fx(r[10] || 'EUR'), _ctlF.comm(T.comm), _ctlF.ccur(T.ccur)].concat(au ? [{ id: 'dep', label: 'Créer aussi le dépôt', opts: ['Oui', 'Non'], val: au.miss ? 'Oui' : 'Non', wide: true },
+        _ctlF.date(r[6])].concat(many ? [] : [_ctlF.qty(_r8(b - d)), _ctlF.px(T.px)], [_ctlF.cur(r[10] || 'EUR'), _ctlF.fx(r[10] || 'EUR')], many ? [] : [_ctlF.comm(T.comm), _ctlF.ccur(T.ccur)], au ? [{ id: 'dep', label: 'Créer aussi le dépôt', opts: ['Oui', 'Non'], val: au.miss ? 'Oui' : 'Non', wide: true },
           { id: 'depAmt', label: 'Montant du dépôt (CZK)', type: 'number', val: au.amt }, { id: 'depFx', label: 'Taux : 1 CZK = ? EUR', type: 'number', val: _ctlFx('CZK') }] : []),
-      preview: v => 'Achat — ' + _ctlCost(v) + (dep(v) && v.depAmt > 0 ? '\nDépôt du ' + v.date.split('-').reverse().join('/') + ' : ' + _ctlN(v.depAmt) + ' CZK' + (v.depFx > 0 ? ' = ' + _ctlN(v.depAmt * v.depFx) + ' €' : '') : ''),
+      preview: v => rowsOf(v).map((o, n) => (many ? (n + 1) + '. ' + _ctlN(o.qty, 8) + ' × ' + _ctlN(o.px, 4) + ' ' + v.cur + (o.comm ? ' · frais ' + _ctlN(o.comm) + ' ' + o.ccur : '') + (many[n][3] ? ' · ' + _ctlN(many[n][3]) + ' CZK' : '') : 'Achat — ' + _ctlCost(o))).join('\n') + (dep(v) && v.depAmt > 0 ? depTxt(v) : ''),
       check: v => !dep(v) ? '' : !(v.depAmt > 0) ? 'montant du dépôt invalide' : !(v.depFx > 0) ? 'taux de change du dépôt requis' : '',
-      dup: v => BOOK2_ROWS.some(x => x.broker === r[0] && x.isin === v.isin && x.date === v.date && Math.abs(x.qty - v.qty) < 1e-6) ? 'Un achat identique existe déjà (même titre, date et quantité).'
+      dup: v => rowsOf(v).some(o => BOOK2_ROWS.some(x => x.broker === r[0] && x.isin === v.isin && x.date === v.date && Math.abs(x.qty - o.qty) < 1e-8)) ? 'Un achat identique existe déjà (même titre, date et quantité).'
         : dep(v) && !au.miss ? 'Cet achat est déjà couvert par les dépôts saisis ou le cashback : le dépôt de ' + _ctlN(v.depAmt) + ' CZK serait compté en double.'
         : dep(v) && CASH_DATA.deposits.some(y => y.broker === r[0] && y.date === v.date && y.currency === 'CZK' && y.type === 'dépôt' && Math.abs(y.amount - v.depAmt) < 0.005) ? 'Un dépôt identique existe déjà à cette date.' : '',
       run: v => {
-        const x = { isin: v.isin.toUpperCase(), ticker: v.ticker.toUpperCase(), name: v.name, broker: r[0], typeInv: v.type, taxe: null }; _ctlBuyApply(x, v);
+        const add = rowsOf(v).map(o => { const x = { isin: v.isin.toUpperCase(), ticker: v.ticker.toUpperCase(), name: v.name, broker: r[0], typeInv: v.type, taxe: null }; _ctlBuyApply(x, o); return x; }), x = add[0];
         // une ancienne ligne identique vendue ou supprimée serait retirée au rechargement (liste noire sold_rows)
         let s = []; try { s = JSON.parse(localStorage.getItem('sold_rows') || '[]'); } catch(e) {}
-        const s2 = s.filter(y => !(y.ticker === x.ticker && y.date === x.date && Math.abs((+y.qty || 0) - x.qty) < 1e-4 && (!y.broker || y.broker === x.broker)));
+        const s2 = s.filter(y => !add.some(x => y.ticker === x.ticker && y.date === x.date && Math.abs((+y.qty || 0) - x.qty) < 1e-4 * Math.min(1, x.qty) && (!y.broker || y.broker === x.broker)));
         if (s2.length !== s.length) localStorage.setItem('sold_rows', JSON.stringify(s2));
-        BOOK2_ROWS.push(x); ensureBook2Ids(); _persistExtraRows();
-        if (dep(v)) { CASH_DATA.deposits.push({ broker: r[0], type: 'dépôt', date: v.date, amount: _r2(v.depAmt), amountEur: _r2(v.depAmt * v.depFx), currency: 'CZK' }); cashSave(); }
+        BOOK2_ROWS.push(...add); ensureBook2Ids(); _persistExtraRows();
+        if (dep(v)) { _ctlAddDep(r, v.date, v.depAmt, v.depFx); cashSave(); }
         if (!CURRENT_PRICES[x.ticker] && typeof autoUpdateNewTicker === 'function') setTimeout(() => autoUpdateNewTicker(x), 4000);
       } });
   }
@@ -6498,6 +6519,7 @@ function _ctlDepForm(r, x, amount) {
     preview: v => v.amount > 0 && v.fx > 0 ? 'Soit ' + _ctlN(v.amount * v.fx) + ' €' : '',
     dup: v => !x && r[2] !== 'ÉCART' && CASH_DATA.deposits.some(y => y.broker === r[0] && y.date === v.date && y.currency === v.cur && Math.abs(y.amount - v.amount) < 0.005 && y.type === w) ? 'Un ' + w + ' identique existe déjà.' : '',
     run: v => {
+      if (!x && r[3] === 'Monnaie de réserve' && v.cur === 'CZK') { _ctlAddDep(r, v.date, v.amount, v.fx); cashSave(); return; }
       const y = x || { broker: r[0], type: w };
       Object.assign(y, { date: v.date, amount: _r2(v.amount), amountEur: v.cur === 'EUR' ? null : _r2(v.amount * v.fx), currency: v.cur });
       if (!x) CASH_DATA.deposits.push(y); cashSave();
