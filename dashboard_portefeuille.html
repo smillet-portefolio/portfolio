@@ -1456,7 +1456,7 @@ function sw(id, btn) {
   if (id === 'patrimoine')   setTimeout(renderPatrimoine, 50);
   if (id === 'immo')         setTimeout(renderImmo, 50);
   if (id === 'enfants')      setTimeout(renderEnfants, 50);
-  if (id === 'infos')        setTimeout(renderInfos, 50);
+  if (id === 'infos')        setTimeout(function(){ renderInfos(); gsLoadNews(); }, 50);
   if (id === 'controle')     setTimeout(function(){ renderControle(); gsLoadBrokers(); }, 50);
   if (id === 'dashboard') setTimeout(renderDashboard, 50);
   if (id === 'cash')         setTimeout(renderCashSection, 50);
@@ -6622,14 +6622,33 @@ function renderControle() {
       : '<tr><td colspan="11" style="padding:14px;color:var(--text2)">' + (_ctlBad ? 'Aucun écart dans cette sélection.' : 'Aucune ligne dans cette sélection.') + '</td></tr>') + '</tbody></table></div>';
   el.innerHTML = h;
 }
+// Relu à chaque ouverture de l'onglet Infos. _newsEtat : '' = à jour, 'off' = non connecté, 'exp' = connexion expirée, 'err' = lecture impossible
+let _newsEtat = '', _newsEnCours = false;
 async function gsLoadNews() {
-  if (!_gsToken) return;
-  try {
-    const res = await gsRequest('GET', '/values/News!A:ZZ');
-    const rows = res.values || [];
-    const r = rows.find(x => x && x[0] === 'json');
-    if (r) { _gsRawSetItem('news_daily', r.slice(1).join('')); renderInfos(); }
-  } catch(e) { console.warn('gsLoadNews:', e); }
+  if (_newsEnCours) return;
+  let etat = '', change = false;
+  if (!_gsToken) etat = 'off';
+  else {
+    _newsEnCours = true;
+    try {
+      const res = await gsRequest('GET', '/values/News!A:ZZ');
+      const r = (res.values || []).find(x => x && x[0] === 'json');
+      const v = r ? r.slice(1).join('') : '';
+      if (!v) etat = 'err';
+      else if (v !== localStorage.getItem('news_daily')) { JSON.parse(v); _gsRawSetItem('news_daily', v); change = true; }
+    } catch(e) { console.warn('gsLoadNews:', e); etat = /"code":\s*401|UNAUTHENTICATED/.test(String(e && e.message)) ? 'exp' : 'err'; }
+    _newsEnCours = false;
+  }
+  if (change || etat !== _newsEtat) { _newsEtat = etat; renderInfos(); }
+}
+function _newsAvis() {
+  if (!_newsEtat) return '';
+  const t = {off: 'Non connecté à Google : le résumé affiché est le dernier enregistré dans ce navigateur, il peut être ancien.',
+             exp: 'Connexion Google expirée : le résumé affiché peut être ancien. Reconnecte-toi pour le mettre à jour.',
+             err: 'Lecture du résumé impossible pour le moment : le résumé affiché peut être ancien.'}[_newsEtat];
+  return '<div role="status" style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:6px 0 10px;padding:9px 14px;border:1px solid #d99a2b;border-radius:8px;font-size:13px;color:var(--text)"><span>⚠️ ' + t + '</span>'
+    + (_newsEtat === 'err' ? '<button onclick="gsLoadNews()" style="padding:5px 14px;background:var(--bg3);border:1px solid var(--border2);border-radius:6px;color:var(--text);font-size:12px;cursor:pointer">🔄 Réessayer</button>'
+                           : '<button onclick="gsSignIn()" style="padding:5px 14px;background:#2563eb;color:#fff;border:none;border-radius:6px;font-size:12px;font-weight:600;cursor:pointer">🔐 Connecter Google</button>') + '</div>';
 }
 function _infEsc(s){ return String(s==null?'':s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 // Onglet 📰 Infos (investissements de Seb) + page 📰 Infos de « Investissements enfants » (même résumé, filtré par détenteur)
@@ -6643,9 +6662,9 @@ function renderInfosInto(el, scope) {
   const kidSel = window._kidSel || 'Tous';
   const want = o => scope === 'kids' ? (INFOS_KIDS.includes(o) && (kidSel === 'Tous' || o === kidSel)) : o === 'Seb';
   let N = null; try { N = JSON.parse(localStorage.getItem('news_daily') || 'null'); } catch(e) {}
-  const head = scope === 'kids'
+  const head = (scope === 'kids'
     ? '<h2 style="font-size:18px;font-weight:700;margin:0 0 4px">📰 Infos — actions et ETF des enfants'+(kidSel !== 'Tous' ? ' ('+_infEsc(kidSel)+')' : '')+'</h2>'
-    : '<h2 style="font-size:18px;font-weight:700;margin:0 0 4px">📰 Infos — mes actions, cryptos et marchés de mes ETF</h2>';
+    : '<h2 style="font-size:18px;font-weight:700;margin:0 0 4px">📰 Infos — mes actions, cryptos et marchés de mes ETF</h2>') + _newsAvis();
   if (!N || !Array.isArray(N.stocks)) {
     el.innerHTML = head + '<p class="section-desc">Aucun résumé disponible. Il est généré chaque jour (GitHub Actions) et lu depuis l\'onglet « News » du Google Sheet (connectez-vous à Google Sheets).</p>';
     return;
@@ -14432,7 +14451,7 @@ window.addEventListener('load', () => {
       case 'div':   kidDividendes(b); break;
       case 'evo':   kidEvolution(b); break;
       case 'edit':  kidEditer(b); break;
-      case 'infos': b.innerHTML = '<div id="kid_infos"></div>'; if (typeof renderInfosInto === 'function') renderInfosInto(document.getElementById('kid_infos'), 'kids'); break;
+      case 'infos': b.innerHTML = '<div id="kid_infos"></div>'; if (typeof renderInfosInto === 'function') renderInfosInto(document.getElementById('kid_infos'), 'kids'); gsLoadNews(); break;
     }
   }
 
