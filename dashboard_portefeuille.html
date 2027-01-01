@@ -323,6 +323,19 @@
     [style*="grid-template-columns:1.5fr 1fr"] { grid-template-columns: 1fr !important; }
     table { font-size: 11px; }
     h2 { font-size: 16px; }
+    /* Graphiques et tableaux côte à côte : l'un sous l'autre ; tableaux larges : à faire glisser */
+    [style*="grid-template-columns:3fr 1fr"], [style*="grid-template-columns:1fr 1.5fr"], [style*="grid-template-columns:1fr 1fr"], [style*="grid-template-columns: 1fr 1fr"], [style*="grid-template-columns:repeat(3,minmax(0,1fr))"], [style*="repeat(4,1fr)"]:has(canvas) { grid-template-columns: minmax(0,1fr) !important; }
+    [style*="repeat(4,1fr)"]:not(:has(canvas)), [style*="repeat(3, 1fr)"], [style*="repeat(auto-fit,minmax(1"] { grid-template-columns: repeat(2, minmax(0,1fr)) !important; }
+    .card { overflow-x: auto; }
+    .kpi-value { font-size: 17px !important; }
+    /* L'en-tête défile avec la page : seuls les onglets restent en haut */
+    .header { position: static; padding: 10px 14px; }
+    .header h1 { font-size: 15px; }
+    .sub-section { overflow-x: auto; }
+    /* Onglets sur une seule ligne, à faire glisser du doigt, toujours visibles en haut */
+    .tabs { flex-wrap: nowrap; width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; position: sticky; top: 0; z-index: 50; scrollbar-width: none; }
+    .tabs::-webkit-scrollbar { display: none; }
+    .tab { flex-shrink: 0; padding: 10px 14px; font-size: 13px; }
     .section-desc { font-size: 11px; }
   }
   .filter-btn{padding:4px 12px;border-radius:var(--radius-sm);border:1px solid var(--border);background:transparent;color:var(--text2);font-size:11px;cursor:pointer;transition:all .15s}
@@ -634,6 +647,7 @@
 
     </div>
     <div id="geoMsg" style="margin-top:16px"></div>
+    <div id="geoDev" style="margin-top:28px"></div>
   </div>
 
   <!-- ======== SECTEURS ======== -->
@@ -1447,6 +1461,7 @@ function sw(id, btn) {
   document.querySelectorAll('.section').forEach(s=>s.classList.remove('active'));
   document.getElementById(id).classList.add('active');
   btn.classList.add('active');
+  if (window.innerWidth <= 640) { const _t = btn.parentElement; _t.scrollTo({left: btn.offsetLeft - _t.offsetLeft - (_t.clientWidth - btn.offsetWidth) / 2}); }   // téléphone : onglet choisi au centre
   if (id === 'editeur') setTimeout(() => {
     // Ouverture de l'onglet : repartir sans filtre (état + champs), pour éviter qu'un
     // filtre resté en mémoire ne masque des lignes alors que les champs semblent vides.
@@ -1463,6 +1478,7 @@ function sw(id, btn) {
   if (id === 'infos')        setTimeout(function(){ renderInfos(); gsLoadNews(); }, 50);
   if (id === 'controle')     setTimeout(function(){ renderControle(); gsLoadBrokers(); }, 50);
   if (id === 'calendrier')   setTimeout(renderCalendrier, 50);
+  if (id === 'geo')          setTimeout(fxhMaj, 300);   // taux de change historiques, une fois par jour
   if (id === 'exo')          setTimeout(renderExo, 50);
   if (id === 'dashboard') setTimeout(renderDashboard, 50);
   if (id === 'cash')         setTimeout(renderCashSection, 50);
@@ -3372,6 +3388,68 @@ function renderSectCharts() {
   drawDonut('secTOT', 'secTOTL', 'secTOTT', totMap, grandTot);
 }
 
+// ── Exposition réelle aux devises (ETF décomposés par pays + actions en direct) ──
+const PAYS_DEVISE = (() => { const o = {}; Object.entries({
+  EUR: 'Austria,Belgium,Finland,France,Germany,Greece,Ireland,Italy,Luxembourg,Netherlands,Portugal,Spain,Slovenia,Slovakia,Estonia,Latvia,Lithuania,Croatia,Cyprus,Malta',
+  USD: 'United States,Bermuda,Cayman Islands', GBP: 'United Kingdom,Jersey,Guernsey,Isle of Man,Georgia,Jordan', CHF: 'Switzerland', JPY: 'Japan', TWD: 'Taiwan', KRW: 'South Korea', INR: 'India',
+  CNY: 'China', HKD: 'Hong Kong,Macao', CAD: 'Canada,Zambia', AUD: 'Australia', NZD: 'New Zealand', SEK: 'Sweden', DKK: 'Denmark', NOK: 'Norway', ISK: 'Iceland', PLN: 'Poland', HUF: 'Hungary', CZK: 'Czech Republic', RON: 'Romania',
+  TRY: 'Turkey', ILS: 'Israel', BRL: 'Brazil', MXN: 'Mexico', CLP: 'Chile', COP: 'Colombia', PEN: 'Peru', ZAR: 'South Africa', EGP: 'Egypt', SAR: 'Saudi Arabia', AED: 'United Arab Emirates', QAR: 'Qatar', KWD: 'Kuwait',
+  SGD: 'Singapore', THB: 'Thailand', MYR: 'Malaysia', IDR: 'Indonesia', PHP: 'Philippines'}).forEach(([d, l]) => l.split(',').forEach(p => { o[p] = d; })); return o; })();
+const DEVISE_NOM = {EUR:'Euro',USD:'Dollar américain',GBP:'Livre sterling',CHF:'Franc suisse',JPY:'Yen japonais',TWD:'Dollar taïwanais',KRW:'Won coréen',INR:'Roupie indienne',CNY:'Yuan chinois',HKD:'Dollar de Hong Kong',CAD:'Dollar canadien',AUD:'Dollar australien',SEK:'Couronne suédoise',DKK:'Couronne danoise',NOK:'Couronne norvégienne',PLN:'Zloty polonais',HUF:'Forint hongrois',CZK:'Couronne tchèque',BRL:'Réal brésilien',MXN:'Peso mexicain',ZAR:'Rand sud-africain',SAR:'Riyal saoudien',AED:'Dirham des Émirats',THB:'Baht thaïlandais',MYR:'Ringgit malaisien',SGD:'Dollar de Singapour'};
+const FXH_DEBUT = '2025-05-01';
+function fxhLire() { try { return JSON.parse(localStorage.getItem('fx_hist') || 'null') || {t: {}}; } catch(e) { return {t: {}}; } }   // t : { devise: { date: unités pour 1 € } }
+let _fxhEnCours = false;
+// Taux quotidiens publics (banques centrales, service Frankfurter). La demande ne contient que des codes de devises et une date fixe.
+async function fxhMaj() {
+  const H = fxhLire(), auj = _x3Auj(); if (_fxhEnCours || H.maj === auj) return;
+  _fxhEnCours = true;
+  try {
+    const cur = [...new Set(Object.values(PAYS_DEVISE))].filter(c => c !== 'EUR').sort(), dern = H.t.USD ? Object.keys(H.t.USD).sort().pop() : null;
+    const r = await fetch('https://api.frankfurter.dev/v2/rates?base=EUR&quotes=' + cur.join(',') + '&from=' + (dern || FXH_DEBUT)); if (!r.ok) throw new Error(r.status);
+    const l = await r.json(); if (!Array.isArray(l) || !l.length) throw new Error('vide');
+    l.forEach(x => { if (x.rate > 0) (H.t[x.quote] = H.t[x.quote] || {})[x.date] = x.rate; });
+    H.maj = auj; try { localStorage.setItem('fx_hist', JSON.stringify(H)); } catch(e) {}
+    window._fxhMem = H; window._fxhErr = false;
+  } catch(e) { console.warn('taux historiques:', e); window._fxhErr = true; }
+  _fxhEnCours = false; renderGeoDevises();
+}
+function devisesCalc() {   // lot par lot : valeur par devise et part due au mouvement du change depuis l'achat
+  const H = (window._fxhMem || fxhLire()).t, D = {}, tri = {}; let pnl = 0, tot = 0, effet = 0, manque = 0;
+  const taux = (c, d) => { const s = H[c]; if (!s) return null; const k = tri[c] = tri[c] || Object.keys(s).sort(); let r = null; for (const x of k) { if (x > d) break; r = s[x]; } return r; };
+  const canon = window._COUNTRY_CANON || {}, auj = _x3Auj();
+  BOOK2_ROWS.forEach(r => {
+    const etf = ETF_TICKERS.has(r.ticker), info = CURRENT_PRICES[r.ticker]; if (!isActiveInv(r) || !info?.price) return;
+    const ov = ETF_COMP_OVERRIDE[r.ticker]?.geoAll || [], g = etf ? (ov.length ? ov : (ETF_META[r.ticker]?.geo || [])) : (DIRECT_COUNTRY[r.ticker] ? [[DIRECT_COUNTRY[r.ticker], 100]] : []); if (!g.length) return;
+    const v = toEur(effCurQty(r) * info.price, info.currency || r.currency); if (!(v > 0)) return;
+    const s = g.reduce((a, x) => a + x[1], 0) || 100, cout = r.costEur != null ? +r.costEur : toEur(r.cost, r.currency);
+    tot += v; pnl += v - (cout || 0);
+    g.forEach(([p, w]) => {
+      const c = PAYS_DEVISE[canon[p] || p] || 'Autres', x = v * w / s, o = D[c] = D[c] || {v: 0, e: 0, ok: 0}; o.v += x;
+      if (c === 'EUR') { o.ok += x; return; }
+      const a = c === 'Autres' ? null : taux(c, r.date), n = a && taux(c, auj); if (!a || !n) { manque += x; return; }
+      const e = x * (1 - n / a); o.e += e; o.ok += x; effet += e;   // n/a < 1 : la devise a monté face à l'euro
+    });
+  });
+  return {D, tot, pnl, effet, manque, pret: !!H.USD};
+}
+function renderGeoDevises() {
+  const el = document.getElementById('geoDev'); if (!el) return;
+  const R = devisesCalc(); if (!(R.tot > 0)) { el.innerHTML = ''; return; }
+  const L = Object.entries(R.D).sort((a, b) => b[1].v - a[1].v), hors = R.tot - ((R.D.EUR || {}).v || 0), usd = (R.D.USD || {}).v || 0, p1 = x => (x * 100).toFixed(1).replace('.', ',') + ' %';
+  const att = window._fxhErr ? 'taux historiques indisponibles' : 'chargement des taux…', max = L[0][1].v, td = 'padding:7px 10px;text-align:right;white-space:nowrap;font-family:\'DM Mono\',monospace';
+  const ligne = ([c, o]) => { const ve = c !== 'EUR' && o.ok > 0 ? o.e / (o.ok - o.e) : null;
+    return '<tr style="border-bottom:1px solid var(--border)"><td style="padding:7px 10px"><strong>' + c + '</strong> <span style="font-size:12px;color:var(--text2)">' + (DEVISE_NOM[c] || (c === 'Autres' ? 'pays non détaillés' : '')) + '</span><div style="height:5px;border-radius:3px;margin-top:4px;background:var(--blue);width:' + Math.max(1, o.v / max * 100).toFixed(1) + '%"></div></td>'
+      + '<td style="' + td + '">' + _x3Eur(o.v) + '</td><td style="' + td + '">' + p1(o.v / R.tot) + '</td><td style="' + td + ';color:' + _x3Col(ve) + '">' + (ve == null ? '—' : _x3Pct(ve)) + '</td><td style="' + td + ';color:' + (ve == null ? 'var(--text2)' : _x3Col(o.e)) + '">' + (ve == null ? '—' : _x3Sgn(o.e)) + '</td></tr>'; };
+  const G = L.filter(x => x[1].v / R.tot >= 0.005), P = L.filter(x => x[1].v / R.tot < 0.005), pt = P.reduce((s, x) => ({v: s.v + x[1].v, e: s.e + x[1].e}), {v: 0, e: 0});
+  el.innerHTML = '<h3 style="font-size:16px;font-weight:700;margin:0 0 4px">💱 Exposition réelle aux devises</h3><p class="section-desc" style="margin-bottom:14px">Devise des pays où sont les sociétés, et non devise de cotation : un ETF MSCI World acheté en euros compte surtout en dollars.</p>'
+    + _x3Cartes([{l: 'Hors euro', v: p1(hors / R.tot), s: _x3Eur(hors) + ' sur ' + _x3Eur(R.tot)}, {l: 'Effet des devises', v: R.pret ? _x3Sgn(R.effet) : '—', c: R.pret ? _x3Col(R.effet) : 'var(--text2)', s: R.pret ? 'sur tes positions, depuis l’achat' : att},
+      {l: 'Effet des titres', v: R.pret ? _x3Sgn(R.pnl - R.effet) : '—', c: R.pret ? _x3Col(R.pnl - R.effet) : 'var(--text2)', s: '+/− total : ' + _x3Sgn(R.pnl)}, {l: 'Si le dollar perd 10 %', v: _x3Sgn(-usd * 0.1), c: '#c94f4f', s: 'face à l’euro, cours inchangés'}])
+    + '<div class="card" style="padding:0;overflow-x:auto"><table style="width:100%;min-width:520px;border-collapse:collapse;font-size:13px"><thead><tr><th style="text-align:left;width:34%">Devise</th><th style="text-align:right">Valeur</th><th style="text-align:right">Part</th><th style="text-align:right">Variation face à l’euro</th><th style="text-align:right">Effet</th></tr></thead><tbody>'
+    + G.map(ligne).join('') + (P.length ? '<tr style="border-bottom:1px solid var(--border);color:var(--text2)"><td style="padding:7px 10px">' + P.length + ' autres devises sous 0,5 %<div style="font-size:11px">' + P.map(x => x[0]).join(', ') + '</div></td><td style="' + td + '">' + _x3Eur(pt.v) + '</td><td style="' + td + '">' + p1(pt.v / R.tot) + '</td><td style="' + td + '">—</td><td style="' + td + '">' + (R.pret ? _x3Sgn(pt.e) : '—') + '</td></tr>' : '')
+    + '<tr style="font-weight:700;background:var(--bg3)"><td style="padding:7px 10px">Total</td><td style="' + td + '">' + _x3Eur(R.tot) + '</td><td style="' + td + '">100,0 %</td><td></td><td style="' + td + '">' + (R.pret ? _x3Sgn(R.effet) : '—') + '</td></tr></tbody></table></div>'
+    + '<p style="font-size:11px;color:var(--text2);margin:10px 0 0">Actions et ETF, hors cryptos, obligations et liquidités. Variation : moyenne depuis tes dates d’achat. L’effet est une estimation : il utilise la composition actuelle des ETF et la devise du pays de chaque société' + (R.pret && R.manque / R.tot > 0.002 ? ' ; ' + p1(R.manque / R.tot) + ' sans taux connu' : '') + '. Taux quotidiens publics des banques centrales (Frankfurter).</p>';
+}
+
 function renderGeoCharts() {
   _registerPortfolioETFs();
   const msg = document.getElementById('geoMsg');
@@ -3462,6 +3540,9 @@ function renderGeoCharts() {
   // 3. Tous les pays
   drawDonut('geoP', 'geoPL', 'geoPT', payMap,
     (l, i) => l === 'Autres pays' ? '#6b7280' : GEO_S_PALETTE[i % GEO_S_PALETTE.length]);
+
+  // 4. Devises
+  renderGeoDevises();
 }
 
 // ── Anciens stubs (compatibilité) ─────────────────────────────────────────────
@@ -3612,12 +3693,39 @@ function _posList(wrap, data, tot) {
   }).join('') + '</div>';
 }
 
+// ── Une société = une ligne : classes A/B/C, ordinaires et préférentielles, cotations multiples ──
+const SOC_ALIAS = {'contemporary amperex technology co ltd':'catl','rio tinto plc':'rio tinto','rio tinto ltd':'rio tinto',
+  'henkel ag & co kgaa':'henkel ag','svenska cellulosa aktiebolaget sca':'svenska cellulosa ab sca','delivery hero v':'delivery hero',
+  'swire pacific ltd a':'swire pacific ltd','axia energia 8th temp':'axia energia sa','teva pharmaceutical industries':'teva pharmaceutical',
+  'teva pharmaceutical sp':'teva pharmaceutical','kawasaki kisen kaisha ltd':'kawasaki kisen ltd',
+  'harel insurance investments & fina':'harel insurance investments & financial services ltd','wharf real estate investment compa':'wharf real estate investment co ltd'};
+function _socNet(n) {   // nom sans code de cotation ni classe d'action
+  const code = /\s*\((?:[A-Z0-9][A-Z0-9\/\-. ]*|Pref)\)/g, s = String(n), c = s.replace(code, '');
+  return (c !== s ? c.replace(/ (Canada|United States)$/, '') : c).replace(/\/(China|Singapore)$/, '')
+    .replace(/\b(Subordinate Voting|SHS|SDR|ADR|GDR|PRF|Pref|Units?|Dummy)\b/gi, '').replace(/\b(Class|Series) [A-D]\b/gi, '').replace(/\s+/g, ' ').trim();
+}
+function _socCle(n) { const k = _socNet(n).toLowerCase().replace(/[.,]/g, ''); return SOC_ALIAS[k] || k; }
+let _socIdx = null, _socSig = '';
+function socNom(n) {   // nom affiché : inchangé si la société n'a qu'une ligne
+  const pos = t => { const o = ETF_COMP_OVERRIDE[t]?.positionsAll || []; return o.length ? o : (ETF_META[t]?.positions || []); };
+  const T = Object.keys(ETF_META), sig = T.map(t => t + pos(t).length).join() + '|' + BOOK2_ROWS.length;
+  if (!_socIdx || sig !== _socSig) {
+    const G = {}, dir = {}; _socSig = sig; _socIdx = {};
+    BOOK2_ROWS.forEach(r => { if (r.name && !ETF_TICKERS.has(r.ticker)) { const k = _socCle(r.name); dir[k] = r.name; (G[k] = G[k] || new Set()).add(r.name); } });
+    T.forEach(t => pos(t).forEach(([p]) => { const k = _socCle(p); (G[k] = G[k] || new Set()).add(p); }));
+    Object.entries(G).forEach(([k, s]) => { const l = [...s], nom = dir[k] || (l.length < 2 ? l[0] : l.map(_socNet).sort((a, b) => a.length - b.length)[0]); l.forEach(x => { _socIdx[x] = nom; }); });
+  }
+  return _socIdx[n] || n;
+}
+function socPos(t) {   // composition d'un ETF, une ligne par société
+  const o = ETF_COMP_OVERRIDE[t]?.positionsAll || [], m = {};
+  (o.length ? o : (ETF_META[t]?.positions || [])).forEach(([n, p]) => { const k = socNom(n); m[k] = (m[k] || 0) + p; });
+  return Object.entries(m).sort((a, b) => b[1] - a[1]);
+}
+
 function buildLTData(filter) {
   // Source de vérité : ETF_META, données : ETF_COMP_OVERRIDE avec fallback ETF_META
-  const getPos = t => {
-    const ov = ETF_COMP_OVERRIDE[t]?.positionsAll || [];
-    return ov.length > 0 ? ov : (ETF_META[t]?.positions || []);
-  };
+  const getPos = socPos;
 
   const allTickers = Object.keys(ETF_META);
   const tickers = filter === 'all'
@@ -3738,8 +3846,7 @@ function buildEffData() {
   Object.keys(ETF_META).forEach(ticker => {
     const valEur    = _compValMap[ticker];
     if (!valEur) return;
-    const ov = ETF_COMP_OVERRIDE[ticker]?.positionsAll || [];
-    const positions = ov.length > 0 ? ov : (ETF_META[ticker]?.positions || []);
+    const positions = socPos(ticker);
     const color     = LT_ETF_COLORS[ticker] || '#60a5fa';
 
     positions.forEach(([name, pct]) => {
@@ -3764,7 +3871,7 @@ function buildEffData() {
   });
   Object.values(directMap).forEach(d => {
     if (d.v <= 0) return;
-    const key = d.l;
+    const key = socNom(d.l);
     if (!posMap[key]) posMap[key] = { v: 0, c: '#f97316', isETF: false };
     posMap[key].v += d.v;
     posMap[key].c = '#f97316';  // les actions directes restent orange même si même nom qu'une position ETF
@@ -4785,6 +4892,8 @@ function updateChartsFromCurrentPrices() {
 const REF_EXTRA = [
   { name:'Safran', isin:'FR0000073272', ticker:'SAF.PA', type:'Action', devise:'EUR' },
 ];
+// Ligne en cours de modification : ignorée par le référentiel (elle ne doit pas se bloquer elle-même)
+var _refSkip = null;
 function _refCollect(){
   const out = [], J = k => { try { const v = JSON.parse(localStorage.getItem(k) || '[]'); return Array.isArray(v) ? v : Object.values(v || {}); } catch(e){ return []; } };
   const add = (prio, name, isin, ticker, type, devise) => {
@@ -4792,7 +4901,7 @@ function _refCollect(){
     out.push({ prio, name, isin: String(isin || '').trim().toUpperCase(), ticker: String(ticker || '').trim().toUpperCase(), type: type || '', devise: devise || '' });
   };
   (typeof BOOK2_ROWS !== 'undefined' ? BOOK2_ROWS : []).forEach(r => add(0, r.name, r.isin, r.ticker, r.typeInv, r.currency));
-  (window.KIDS_HOLD || []).forEach(r => add(1, r.nom, r.isin, r.ticker, r.t, r.devise));
+  (window.KIDS_HOLD || []).filter(r => r !== _refSkip).forEach(r => add(1, r.nom, r.isin, r.ticker, r.t, r.devise));
   if (typeof ETF_META !== 'undefined') Object.keys(ETF_META).forEach(tk => { const m = ETF_META[tk]; if (m) add(2, m.name, m.isin, tk, 'ETF', 'EUR'); });
   J('closed_positions').concat(J('sold_rows')).forEach(r => r && add(3, r.name, r.isin, r.ticker, r.typeInv, r.currency || r.currencyAchat));
   (window.KIDS_CLOSED || []).forEach(r => r && add(4, r.nom || r.name, r.isin, r.ticker, r.t, r.devise));
@@ -4850,10 +4959,10 @@ function refAttach(ids){
   };
   renderLists();
   if ($(ids.type)) $(ids.type).onchange = renderLists;
-  const fill = g => {
+  const fill = (g, tk) => {   // tk : ticker tapé, conservé si c'est une autre cotation connue du même titre
     if ($(ids.nom)) $(ids.nom).value = g.name;
     if ($(ids.isin)) $(ids.isin).value = g.isin;
-    if ($(ids.ticker)) $(ids.ticker).value = g.ticker;
+    if ($(ids.ticker)) $(ids.ticker).value = tk || g.ticker;
     // Type rempli automatiquement s'il n'a pas été choisi
     const ty = $(ids.type); if (ty && !ty.value && g.type && [...ty.options].some(o => o.value === g.type)) { ty.value = g.type; renderLists(); }
     const dv = $(ids.devise); if (dv && g.devise && [...dv.options].some(o => o.value === g.devise) && dv.value !== g.devise) { dv.value = g.devise; if (dv.onchange) dv.onchange(); }
@@ -4862,10 +4971,11 @@ function refAttach(ids){
   on(ids.nom,    v => R.byName[v.toLowerCase()]);
   if ($(ids.isin)) $(ids.isin).style.textTransform = 'uppercase';
   on(ids.isin,   v => R.byIsin[v.toUpperCase()]);
-  on(ids.ticker, v => R.byTk[v.toUpperCase()]);
+  const _tkEl = $(ids.ticker);
+  if (_tkEl) _tkEl.oninput = _tkEl.onchange = () => { const v = _tkEl.value.trim().toUpperCase(), g = R.byTk[v]; if (g) fill(g, v); };
 }
 // Contrôle de cohérence avant enregistrement -> null si OK, sinon message HTML
-function refCheck(nom, isin, ticker, applyFn){
+function refCheck(nom, isin, ticker, applyFn, edition){   // edition : changement de ticker permis si l'ISIN est le même
   const R = window._refLast || refBuild();
   isin = String(isin || '').toUpperCase(); ticker = String(ticker || '').toUpperCase();
   const gI = isin ? R.byIsin[isin] : null, gT = ticker ? R.byTk[ticker] : null, gN = R.byName[String(nom || '').toLowerCase()];
@@ -4874,6 +4984,7 @@ function refCheck(nom, isin, ticker, applyFn){
   if (gT && gT.name !== nom) return `Le ticker ${ticker} est déjà enregistré sous le nom « ${_refEsc(gT.name)} ».` + fix(gT);
   if (gI && gT && gI !== gT) return `Le ticker ${ticker} correspond à un autre ISIN (${gT.isin || '—'}).`;
   if (gN && isin && gN.isin && gN.isin !== isin) return `« ${_refEsc(nom)} » est déjà enregistré avec l'ISIN ${gN.isin}.` + fix(gN);
+  if (edition && gN && isin && gN.isin === isin) return null;
   if (gN && ticker && gN.tickers.length && gN.tickers.indexOf(ticker) < 0) return `« ${_refEsc(nom)} » est déjà enregistré avec le ticker ${gN.ticker}.` + fix(gN);
   return null;
 }
@@ -5854,7 +5965,8 @@ const GS_KEYS = [
   'ae_pnl_order',
   'div_proj_ov',
   'ctl_state',
-  'cal_prefs'
+  'cal_prefs',
+  'fin_annee'
 ];
 
 // ==============================================================================
@@ -6110,6 +6222,20 @@ async function gsAutoLoadOnConnect() {
   }
 }
 
+// ── Valeurs de fin d'année (enfants, contrat Conseq de Jito) ──────────────────
+// À chaque chargement des prix, la valeur du jour est notée dans 'fin_annee' (synchronisé) : { année: { d, k: {enfant: €}, j: CZK } }.
+// La dernière note de l'année sert de valeur au 31/12. Une valeur saisie dans Data_Base reste prioritaire.
+function finAnnee(){ try { return JSON.parse(localStorage.getItem('fin_annee') || '{}') || {}; } catch(e) { return {}; } }
+function finAnneeMaj(){
+  const d = _x3Auj(), y = +d.slice(0, 4), F = finAnnee(), rec = {d};
+  const k = typeof window.kidValeurs === 'function' ? window.kidValeurs() : null; if (k) rec.k = k;
+  try { const v = JITO_STATE ? jtCsqSummary().val : 0; if (v > 0) rec.j = Math.round(v * 100) / 100; } catch(e) {}
+  if (!rec.k && !rec.j) return;
+  const note = a => { const n = Object.assign({}, F[a], rec); if (JSON.stringify(n) === JSON.stringify(F[a])) return false; F[a] = n; return true; };
+  let ch = note(y);
+  if (d.slice(5) === '01-01') ch = note(y - 1) || ch;   // 1er janvier : marchés fermés, les cours sont ceux du 31/12
+  if (ch) localStorage.setItem('fin_annee', JSON.stringify(F));
+}
 function gsApplyConseqNav(){
   if (typeof CONSEQ_DATA === 'undefined' || !CONSEQ_DATA || !CONSEQ_DATA.funds || typeof CSQ_NAME2CODE === 'undefined') return;
   var today = new Date().toISOString().slice(0,10), changed = false;
@@ -6690,6 +6816,19 @@ function pubPastille(st) {
   return '<span style="font-size:10.5px;border:1px solid ' + c + ';color:' + c + ';border-radius:10px;padding:1px 8px;white-space:nowrap">' + _infEsc(st) + '</span>';
 }
 const PUB_LEGENDE = 'confirmée = date publiée par la société · prévue (Yahoo) = date annoncée par Yahoo Finance · estimée = déduite de la dernière publication (à confirmer).';
+// « Autres événements » : sans les publications de sociétés (déjà dans le calendrier), triés par date
+function infAgenda(N) {
+  const co = ((N && N.stocks) || []).filter(s => s.kind !== 'crypto').map(s => String(s.name||'').toLowerCase().split(/[\s(]/)[0]).filter(w => w.length > 2);
+  const pub = /r[ée]sultats|chiffre d'affaires|\bca\b|trading (update|statement)|publication|earnings/i;
+  const ref = new Date((N && N.generated_at) || Date.now());
+  const iso = s => { const m = String(s||'').match(/(\d{1,2})\/(\d{1,2})/); if (!m) return ''; const md = '-' + m[2].padStart(2,'0') + '-' + m[1].padStart(2,'0'), y = ref.getFullYear(), d = new Date(y + md + 'T12:00:00'); return (ref - d > 180 * 864e5 ? y + 1 : y) + md; };   // « 08/01 » lu en décembre = année suivante
+  return ((N && N.agenda) || []).filter(a => { const x = String(a.text||'').toLowerCase(); return !(pub.test(x) && co.some(w => x.includes(w))); })
+    .map(a => Object.assign({}, a, {iso: iso(a.date)})).sort((a, b) => (a.iso || '9999').localeCompare(b.iso || '9999'));
+}
+function agendaCarte(l, style) {
+  return !l.length ? '' : '<div class="card" style="padding:14px 16px;' + style + '"><p style="font-size:13px;font-weight:700;color:var(--text2);text-transform:uppercase;letter-spacing:.3px;margin:0 0 8px">📅 Autres événements à venir</p>'
+    + l.map(a => '<div style="font-size:12.5px;margin:3px 0"><strong>' + _infEsc(a.date) + '</strong> — ' + _infEsc(a.text) + '</div>').join('') + '</div>';
+}
 function renderInfosInto(el, scope) {
   if (!el) return;
   const kidSel = window._kidSel || 'Tous';
@@ -6702,12 +6841,7 @@ function renderInfosInto(el, scope) {
     el.innerHTML = head + '<p class="section-desc">Aucun résumé disponible. Il est généré chaque jour (GitHub Actions) et lu depuis l\'onglet « News » du Google Sheet (connectez-vous à Google Sheets).</p>';
     return;
   }
-  // « Autres événements » : sans les publications de sociétés (déjà dans le calendrier, ou dans le tableau des enfants), triés par date
-  const _co = N.stocks.filter(s => s.kind !== 'crypto').map(s => String(s.name||'').toLowerCase().split(/[\s(]/)[0]).filter(w => w.length > 2);
-  const _pubRe = /r[ée]sultats|chiffre d'affaires|\bca\b|trading (update|statement)|publication|earnings/i;
-  const _ddmm = s => { const m = String(s||'').match(/(\d{1,2})\/(\d{1,2})/); return m ? (m[2].padStart(2,'0') + m[1].padStart(2,'0')) : '9999'; };
-  N = Object.assign({}, N, { agenda: (N.agenda||[]).filter(a => { const t = String(a.text||'').toLowerCase(); return !(_pubRe.test(t) && _co.some(w => t.includes(w))); })
-                                                    .sort((a, b) => _ddmm(a.date).localeCompare(_ddmm(b.date))) });
+  N = Object.assign({}, N, { agenda: infAgenda(N) });
   // Filtre par détenteur : actions / cryptos détenues, ETF détenus dans chaque thème (thèmes vides retirés)
   N = Object.assign({}, N, {
     stocks: N.stocks.filter(s => (s.owner||[]).some(want)).map(s => Object.assign({}, s, {owner: scope === 'kids' ? (s.owner||[]).filter(want) : []})),
@@ -6790,8 +6924,7 @@ function renderInfosInto(el, scope) {
           + '<td>' + (n ? pubPastille(n.st) : '') + '</td>'
           + '<td style="font-size:12px;color:var(--text2)">' + (r.last ? fD(r.last.d) + ' — ' + _infEsc(r.last.l) : '—') + '</td></tr>'; }).join('')
     + '</tbody></table></div><p style="font-size:10.5px;color:var(--text2);margin:6px 0 0">' + PUB_LEGENDE + '</p></div>' : '';
-  const agenda = pubTable + ((N.agenda||[]).length ? '<div class="card" style="padding:14px 16px;margin-top:16px"><p style="font-size:13px;font-weight:700;color:var(--text2);text-transform:uppercase;letter-spacing:.3px;margin:0 0 8px">📅 Autres événements à venir</p>'
-      + N.agenda.map(a => '<div style="font-size:12.5px;margin:3px 0"><strong>'+_infEsc(a.date)+'</strong> — '+_infEsc(a.text)+'</div>').join('') + '</div>' : '');
+  const agenda = pubTable + (scope === 'kids' ? agendaCarte(N.agenda || [], 'margin-top:16px') : '');   // onglet Infos : voir l'onglet Calendrier
   el.innerHTML = head
     + '<p class="section-desc" style="margin-bottom:16px">Actualités des <strong>dernières 48 h</strong> (presse économique française et internationale) — mise à jour du lundi au vendredi à 7h00 et 18h30 — résumé du <strong>'+_infEsc(gen)+'</strong>. Une action sans info reste vide. 🟢 positif · 🔴 négatif · ⚪ neutre. Synthèse indicative, pas un conseil en investissement.</p>'
     + (N.summary ? '<div class="card" style="padding:14px 16px;margin-bottom:16px;font-size:13px;line-height:1.5">'+_infEsc(N.summary)+'</div>' : '')
@@ -6901,6 +7034,7 @@ async function gsLoadPrices() {
     if (CURRENT_PRICES['SCOJ.DE'] && !CURRENT_PRICES['SC0J.DE']) CURRENT_PRICES['SC0J.DE'] = { ...CURRENT_PRICES['SCOJ.DE'], source:'alias' };
     if (typeof CURRENT_VARIATIONS!=='undefined' && CURRENT_VARIATIONS['SCOJ.DE'] && !CURRENT_VARIATIONS['SC0J.DE']) CURRENT_VARIATIONS['SC0J.DE'] = CURRENT_VARIATIONS['SCOJ.DE'];
     if (typeof gsApplyConseqNav === 'function') gsApplyConseqNav();
+    try { finAnneeMaj(); } catch(e) { console.warn('fin_annee:', e); }
     try { if (typeof renderInfos === 'function') renderInfos(); } catch(e) {}   // cours + perf dans l'onglet Infos
 
     const portfolioTickers = [...new Set(BOOK2_ROWS.map(r => r.ticker))];
@@ -7739,7 +7873,7 @@ function cmpCompute(periode, perim) {
     return {d: r.d, moi: r.act, idx: parts * c[1]};
   });
   const L = pts[pts.length - 1], gM = L.moi - rows[0].act - net, gI = L.idx - rows[0].act - net;
-  return {pts, debut: rows[0].d, fin, depart: rows[0].act, net, moi: L.moi, idx: L.idx, gM, gI, pM: cap > 0 ? gM / cap : null, pI: cap > 0 ? gI / cap : null, retard: _x3Ecart(dern, fin), dern};
+  return {pts, debut: rows[0].d, fin, depart: rows[0].act, acquis: rows[0].act - rows[0].inv, net, moi: L.moi, idx: L.idx, gM, gI, pM: cap > 0 ? gM / cap : null, pI: cap > 0 ? gI / cap : null, retard: _x3Ecart(dern, fin), dern};
 }
 function cmpSet(k, v) { window[k] = v; renderCmpMsci(); }
 function renderCmpMsci() {
@@ -7756,10 +7890,12 @@ function renderCmpMsci() {
       {l: 'Mon portefeuille', v: _x3Eur(R.moi), s: 'gain ' + _x3Sgn(R.gM)},
       {l: 'Avec le MSCI World', v: _x3Eur(R.idx), s: 'gain ' + _x3Sgn(R.gI)},
       {l: 'Écart', v: _x3Sgn(diff), c: _x3Col(diff), s: diff >= 0 ? 'en ma faveur' : 'en faveur de l’indice'},
-      {l: 'Ma performance', v: _x3Pct(R.pM), c: _x3Col(R.pM), s: 'MSCI World : ' + _x3Pct(R.pI)}])
+      {l: 'Ma performance depuis le ' + _x3Jour(R.debut), v: _x3Pct(R.pM), c: _x3Col(R.pM), s: 'MSCI World : ' + _x3Pct(R.pI)}])
     + '<div style="position:relative;height:300px"><canvas id="cmpMsciChart" role="img" aria-label="Courbes comparées : mon portefeuille et le MSCI World"></canvas></div>'
     + (R.retard > 6 ? '<p style="font-size:12px;color:#b7791f;margin:10px 0 0">⚠️ Dernier cours connu de l’indice : ' + _x3Jour(R.dern) + '. La fin de la courbe n’est pas à jour.</p>' : '')
-    + '<p style="font-size:11px;color:var(--text2);margin:10px 0 0">Du ' + _x3Jour(R.debut) + ' au ' + _x3Jour(R.fin) + ' · dépôts nets sur la période : ' + _x3Sgn(R.net) + '. Indice : ETF Xtrackers MSCI World (XDWD), en euros, frais de l’ETF et dividendes réinvestis compris, hors frais d’achat et impôts. '
+    + '<p style="font-size:12px;color:var(--text);margin:10px 0 0">ℹ️ ' + (R.acquis >= 0 ? 'Plus-value déjà acquise' : 'Moins-value déjà là') + ' le ' + _x3Jour(R.debut) + ', non comptée ici : <strong>' + _x3Sgn(R.acquis) + '</strong>. '
+    + 'Avec le gain de la période (' + _x3Sgn(R.gM) + '), on retrouve ' + (Q === 'tot' ? 'ton P&amp;L total' : 'la plus-value totale de ces courtiers') + ' : <strong>' + _x3Sgn(R.acquis + R.gM) + '</strong>.</p>'
+    + '<p style="font-size:11px;color:var(--text2);margin:6px 0 0">Du ' + _x3Jour(R.debut) + ' au ' + _x3Jour(R.fin) + ' · dépôts nets sur la période : ' + _x3Sgn(R.net) + '. Indice : ETF Xtrackers MSCI World (XDWD), en euros, frais de l’ETF et dividendes réinvestis compris, hors frais d’achat et impôts. '
     + (Q === 'tot' ? 'Ta valeur comprend aussi le cash, les obligations et la crypto.' : 'Courtiers : Linxea, Saxo, IBKR, Trading 212 (toi et Jito), XTB, avec leur cash et les obligations Saxo.') + ' Performance pondérée par la date des dépôts, non annualisée.</p>');
   const cv = document.getElementById('cmpMsciChart'); if (!cv || typeof Chart === 'undefined') return;
   const css = getComputedStyle(document.documentElement), txt = (css.getPropertyValue('--text2') || '#7a7570').trim();
@@ -7942,6 +8078,7 @@ function renderCalendrier() {
   el.innerHTML = '<h2 style="font-size:18px;font-weight:700;margin:0 0 4px">📅 Calendrier des ' + J + ' prochains jours</h2><p class="section-desc" style="margin-bottom:14px">Coupons, remboursements, dividendes, résultats d’entreprises et mensualités</p>'
     + _x3Cartes([{l: 'Entrées prévues', v: _x3Sgn(ent), c: '#2f8f63', s: 'coupons, remboursements, dividendes nets'}, {l: 'Mensualités', v: _x3Eur(sor), c: sor < 0 ? '#c94f4f' : 'var(--text)', s: nb('mens') + ' prélèvement' + (nb('mens') > 1 ? 's' : '')},
         {l: 'Résultats d’entreprises', v: String(nb('res')), s: 'actions que tu détiens'}, {l: 'Prochain événement', v: pro ? _x3Jour(pro.d) : '—', s: pro ? CAL_TYPES[pro.ty][0] + ' ' + _infEsc(pro.nom) : ''}])
+    + agendaCarte((() => { try { return infAgenda(JSON.parse(localStorage.getItem('news_daily') || 'null')).filter(a => !a.iso || a.iso >= auj); } catch(e) { return []; } })(), 'margin-bottom:16px')
     + '<div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px"><div style="display:flex;gap:6px;flex-wrap:wrap">' + _x3Btn('Tout (' + E.length + ')', T === 'tous', "calSet('_calType','tous')")
     + Object.keys(CAL_TYPES).filter(t => nb(t) || t === T).map(t => _x3Btn(CAL_TYPES[t][0] + ' ' + CAL_TYPES[t][1] + ' (' + nb(t) + ')', T === t, "calSet('_calType','" + t + "')")).join('') + '</div><div style="display:flex;gap:6px">' + [30, 60, 90].map(n => _x3Btn(n + ' jours', J === n, "calSet('_calJours'," + n + ')')).join('') + '</div></div>'
     + '<div class="card" style="padding:0;overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th style="text-align:left">Date</th><th style="text-align:left">Dans</th><th style="text-align:left">Type</th><th style="text-align:left">Détail</th><th style="text-align:left">Statut</th><th style="text-align:right">Montant</th></tr></thead><tbody>' + (lignes || '<tr><td colspan="6" style="padding:14px;color:var(--text2)">Aucun événement dans cette sélection.</td></tr>') + '</tbody></table></div>'
@@ -9636,7 +9773,8 @@ function jtYearsAll(){
   var cy=new Date().getFullYear(), cInv={}, cSP={}, cBal={};
   jtAllMoves().filter(function(m){return m.ctr==='CSQ';}).forEach(function(m){ var y=+m.date.slice(0,4);
     if(jtIsInvest(m.type)) cInv[y]=(cInv[y]||0)+m.amt; if(m.type==='SP') cSP[y]=(cSP[y]||0)+m.amt; cBal[y]=(cBal[y]||0)+m.amt; });
-  var cum=0, cBalCum=0, csqNow=jtCsqSummary().val, fin=BASE_DIV.jitoCsqFin||{};   // fin : valeur du contrat Conseq au 31/12 (Data_Base)
+  var cum=0, cBalCum=0, csqNow=jtCsqSummary().val, _fa=finAnnee(), fin={};   // fin : valeur du contrat Conseq au 31/12 (relevé automatique, Data_Base prioritaire)
+  Object.keys(_fa).forEach(function(y){ if(_fa[y]&&_fa[y].j>0) fin[y]=_fa[y].j; }); Object.assign(fin,BASE_DIV.jitoCsqFin||{});
   ys.forEach(function(r,i){
     if(i>0) r.open=ys[i-1].valueEnd;   // ouverture NN + Conseq
     r.invested+=(cInv[r.year]||0); r.SP+=(cSP[r.year]||0); cum+=r.invested; r.cumInv=cum;
@@ -13512,10 +13650,7 @@ function buildCompPosTable(containerId) {
   const tickers = Object.keys(ETF_META)
     .sort((a, b) => (_compValMap[b] ?? 0) - (_compValMap[a] ?? 0));
 
-  const getPos = t => {
-    const ov = ETF_COMP_OVERRIDE[t]?.positionsAll || [];
-    return ov.length > 0 ? ov : (ETF_META[t]?.positions || []);
-  };
+  const getPos = socPos;
 
   const hasData = tickers.some(t => getPos(t).length > 0);
   if (!hasData) {
@@ -14957,8 +15092,18 @@ window.addEventListener('load', () => {
   // ---- 1) SYNTHÈSE --------------------------------------------------------
   // ── Performance annuelle par enfant (source: fichier perfo annuelle) ─────────
   const KIDS_PERF_ANNUAL = BASE_DIV.kidsPerfAnnuelle||{};
-  // Années terminées depuis 2007 : autant que de valeurs de fin d'année enregistrées dans Data_Base
-  const KIDS_PERF_YEARS = Array.from({length:Math.max(0,...Object.values(KIDS_PERF_ANNUAL).map(d=>(d.net||[]).length))},(_,i)=>2007+i).filter(y=>y<new Date().getFullYear());
+  // Années terminées depuis 2007 : valeurs de Data_Base, puis relevés automatiques ('fin_annee')
+  const _kidDepAn=(c,y)=>allDeps().filter(x=>x.e===c && x.d && +x.d.slice(0,4)===y).reduce((s,x)=>s+(+x.m||0),0);
+  function _kidInvCum(c,y){ const a=(KIDS_PERF_ANNUAL[c]||{}).investi||[], i=y-2007; if(i<a.length) return a[i]||0;
+    let v=a.length?(a[a.length-1]||0):0; for(let k=2007+a.length;k<=y;k++) v+=_kidDepAn(c,k); return v; }
+  function _kidNet(c,y){ const a=(KIDS_PERF_ANNUAL[c]||{}).net||[], i=y-2007; if(i<a.length) return a[i]; const F=finAnnee()[y]; return F&&F.k&&F.k[c]!=null?F.k[c]:null; }
+  function _kidReleve(y){ const n=Math.max(0,...Object.values(KIDS_PERF_ANNUAL).map(d=>(d.net||[]).length)); return y-2007<n?null:((finAnnee()[y]||{}).d||null); }
+  // Valeurs du jour par enfant, ou null si un cours manque (on ne note jamais une valeur incomplète)
+  window.kidValeurs=function(){
+    const R=kidEdRows(); if(!R.length || R.some(r=>r.qtyAct>0 && !(r.val>0))) return null;
+    if(R.some(r=>r.ticker && r.qtyAct>0 && !CURRENT_PRICES[r.ticker])) return null;
+    const o={}; KIDS.forEach(c=>{ o[c]=Math.round(_kidLiveValue(c)*100)/100; }); return o;
+  };
   function _kidLiveValue(child){
     const rows=kidEdRows().filter(r=> child==null || r.e===child);
     let v=rows.reduce((t,r)=>t+(+r.val||0),0);
@@ -14968,19 +15113,14 @@ window.addEventListener('load', () => {
   }
   function kidAnnualPerf(child){   // child = 'Corentin'|'Léandre'|'Estelle' ou null (total)
     const kids = child ? [child] : ['Corentin','Léandre','Estelle'];
-    const yrs = KIDS_PERF_YEARS.slice();
+    const cy=new Date().getFullYear(), yrs=[]; for(let y=2007;y<cy;y++) yrs.push(y);
     const invCum={}, val={};
-    yrs.forEach((y,idx)=>{
-      let ic=0, vv=0, anyVal=false;
-      kids.forEach(c=>{ const d=KIDS_PERF_ANNUAL[c]; if(!d) return;
-        if(d.investi[idx]!=null) ic+=d.investi[idx];
-        if(d.net[idx]!=null){ vv+=d.net[idx]; anyVal=true; } });
-      invCum[y]=ic; val[y]= anyVal? vv : null;
+    yrs.forEach(y=>{
+      let vv=0, anyVal=false;
+      kids.forEach(c=>{ const n=_kidNet(c,y); if(n!=null){ vv+=n; anyVal=true; } });
+      invCum[y]=kids.reduce((s,c)=>s+_kidInvCum(c,y),0); val[y]=anyVal?vv:null;
     });
-    const cy=new Date().getFullYear();
-    let inv2026=0; kids.forEach(c=>{ inv2026 += allDeps().filter(x=>x.e===c && x.d && x.d.slice(0,4)===String(cy)).reduce((s,x)=>s+(+x.m||0),0); });
-    const lastY=yrs[yrs.length-1];
-    invCum[cy]=(invCum[lastY]||0)+inv2026;
+    invCum[cy]=kids.reduce((s,c)=>s+_kidInvCum(c,cy),0);
     val[cy]=_kidLiveValue(child);
     const allY=yrs.concat([cy]);
     const rows=[]; let prevVal=null, prevYear=null;
@@ -15015,7 +15155,7 @@ window.addEventListener('load', () => {
     const cP=v=>v==null?'var(--text2)':(v>=0?'var(--green)':'var(--red)');
     const td="padding:7px 10px;text-align:right;font-family:'DM Mono',monospace";
     const body=rows.map(r=>`<tr style="border-bottom:1px solid var(--border)">
-      <td style="padding:7px 10px;font-weight:700">${r.year}${r.isCur?' (actuel)':''}</td>
+      <td style="padding:7px 10px;font-weight:700">${r.year}${r.isCur?' (actuel)':''}${!r.isCur&&_kidReleve(r.year)?' <span title="Valeur relevée automatiquement le '+_x3Jour(_kidReleve(r.year))+'" style="color:var(--text2);font-size:10px">'+(_kidReleve(r.year)<r.year+'-12-29'?'≈ au '+_kidReleve(r.year).slice(8)+'/'+_kidReleve(r.year).slice(5,7):'✓')+'</span>':''}</td>
       <td style="${td}">${fE(r.invAnnee)}</td>
       <td style="${td}">${fE(r.invCum)}</td>
       <td style="${td}">${fE(r.valeur)}</td>
@@ -16281,7 +16421,8 @@ window.addEventListener('load', () => {
     if(prix==null||prix<0) errs.push("Prix d'achat invalide");   // 0 autorisé (actions gratuites)
     if(dev!=='EUR' && (fx==null||fx<=0)) errs.push('Taux de change requis');
     // Référentiel : un ISIN / ticker = un seul nom
-    if(nom){ const _rc=refCheck(nom, isin, ticker, 'refApplyKnl'); if(_rc) errs.push(_rc); }
+    const _ligne = window._kidNlEditIdx!=null ? KIDS_HOLD[window._kidNlEditIdx] : null;
+    if(nom){ _refSkip=_ligne; let _rc=null; try{ window._refLast=refBuild(); _rc=refCheck(nom, isin, ticker, 'refApplyKnl', !!_ligne); } finally { _refSkip=null; } if(_rc) errs.push(_rc); }
     if(errs.length){ err.innerHTML='⚠️ '+errs.join(' · '); err.style.display='block'; return; }
     const costDev=Math.round(qte*prix*100)/100;
     const costEur=Math.round((dev==='EUR'?costDev:costDev*fx)*100)/100;   // coût € au FX de la date d'achat
@@ -16297,6 +16438,11 @@ window.addEventListener('load', () => {
     else if(isEdit && prev.val!=null) obj.val=prev.val;
     if(isEdit){
       KIDS_HOLD[window._kidNlEditIdx]=obj;   // modification : pas de re-déduction du cash
+      // Ticker changé : proposer le même changement sur les autres lignes du même titre
+      if(isin && ticker && prev.ticker && prev.ticker!==ticker && (prev.isin||'').toUpperCase()===isin){
+        const aut=KIDS_HOLD.filter(x=>x!==obj && (x.isin||'').toUpperCase()===isin && x.ticker===prev.ticker);
+        if(aut.length && confirm('Le ticker passe de '+prev.ticker+' à '+ticker+'.\n\nFaire le même changement sur '+(aut.length>1?'les '+aut.length+' autres lignes':'l\'autre ligne')+' de « '+nom+' » ?')) aut.forEach(x=>{ x.ticker=ticker; });
+      }
     } else {
       let fees=0; if(comm!=null&&comm>0)fees+=comm; if(taxe!=null&&taxe>0)fees+=taxe;
       if(fees>0 && obj.c && typeof KIDS_CASH!=='undefined'){ if(!KIDS_CASH[obj.c])KIDS_CASH[obj.c]={}; KIDS_CASH[obj.c][dev]=Math.round(((KIDS_CASH[obj.c][dev]||0)-fees)*100)/100; window.KIDS_CASH=KIDS_CASH; if(typeof kidsCashSave==='function')kidsCashSave(); }
