@@ -7388,7 +7388,7 @@ function renderAnnualPerf() {
   const box = document.getElementById('evoAnnualPerf');
   if (!box) return;
   const cur = new Date().getFullYear();
-  const years = [...new Set([2025, cur])].filter(y => y >= 2025).sort();
+  const years = []; for (let y = 2025; y <= Math.max(2025, cur); y++) years.push(y);   // toutes les années depuis 2025
   const fmtE = n => Math.round(n).toLocaleString('fr') + ' €';
   const fmtPct = v => v == null ? '—' : ((v >= 0 ? '+' : '') + (v * 100).toFixed(1).replace('.', ',') + '%');
   const col = v => v == null ? 'var(--text2)' : (v >= 0 ? '#4caf82' : '#e06c6c');
@@ -8598,7 +8598,8 @@ function csqRecalc(){
   // Investi par année = somme de l'Historique des versements (source unique) : un versement dont la
   // date est corrigée change automatiquement d'année (évite les écarts entre les deux onglets)
   if(CONSEQ_DATA.tx && CONSEQ_DATA.tx.length && typeof csqRecomputeYears==='function'){ csqRecomputeYears(); years=CONSEQ_DATA.years; }
-  if(years.length){ var ly=years.reduce(function(a,b){return b.year>a.year?b:a;}); ly.valueEnd=CONSEQ_DATA.valueNow; }
+  // Seule l'année EN COURS suit la valeur du jour : une année terminée garde sa dernière valeur enregistrée
+  if(years.length){ var _cy=new Date().getFullYear(), ly=years.find(function(o){return o.year===_cy;}); if(!ly){ ly={year:_cy,invested:0,valueEnd:null}; years.push(ly); } ly.valueEnd=CONSEQ_DATA.valueNow; }
   csqSave();
 }
 function csqSetNav(i,v){ if(CONSEQ_DATA.funds&&CONSEQ_DATA.funds[i]){ CONSEQ_DATA.funds[i].nav=parseFloat(v)||0; CONSEQ_DATA.funds[i].navDate=new Date().toISOString().slice(0,10); csqRecalc(); renderConseqSection(); } }
@@ -8798,6 +8799,12 @@ function _csqActCell(editFn,delFn,arg){
     +'<button onclick="'+editFn+'('+a+')" title="Modifier" style="background:var(--bg3);border:1px solid var(--border2);border-radius:6px;padding:3px 8px;cursor:pointer;font-size:11px;margin-right:4px">✏️</button>'
     +'<button onclick="'+delFn+'('+a+')" title="Supprimer la ligne" style="background:var(--bg3);border:1px solid var(--border2);border-radius:6px;padding:3px 8px;cursor:pointer;font-size:11px;color:#e06c6c">🗑</button></td>';
 }
+// Années triées, avec toujours une ligne pour l'année en cours (même sans versement)
+function csqYears(){
+  var ys=(CONSEQ_DATA.years||[]).slice(), cy=new Date().getFullYear();
+  if(ys.length&&!ys.some(function(o){return o.year===cy;})) ys.push({year:cy,invested:0,valueEnd:CONSEQ_DATA.valueNow});
+  return ys.sort(function(a,b){return a.year-b.year;});
+}
 function csqRecomputeYears(){
   var byY={}; (CONSEQ_DATA.tx||[]).forEach(function(t){ if(!csqIsInv(t)) return; var y=+String(t.date).slice(0,4); byY[y]=(byY[y]||0)+(t.amount||0); });
   if(!CONSEQ_DATA.years) CONSEQ_DATA.years=[];
@@ -8961,7 +8968,7 @@ function csqFundsChart(){
 
 function csqEvoChart(){
   var cv=document.getElementById('csq_evo'); if(!cv||typeof Chart==='undefined') return;
-  var years=(CONSEQ_DATA.years||[]).slice().sort(function(a,b){return a.year-b.year;});
+  var years=csqYears();
   var labels=years.map(function(y){return String(y.year);});
   var cum=0; var cumInv=years.map(function(y){cum+=(y.invested||0);return Math.round(cum);});
   var vals=years.map(function(y){return y.valueEnd!=null?Math.round(y.valueEnd):null;});
@@ -8973,7 +8980,7 @@ function csqEvoChart(){
   // Rendements annuels hypothèses (fournis) — taux de l'année appliqué mois par mois
   var CSQ_PROJ_RATES={2026:7.88,2027:7.22,2028:6.56,2029:5.90,2030:5.24,2031:4.58,2032:4.12};
   var SCEN=[{k:'cen',lab:'Projection (rendements annuels hypothèses)',rate:function(y){ return (CSQ_PROJ_RATES[y]!=null?CSQ_PROJ_RATES[y]:4.12)/100; },col:'#2f9e6e'}];
-  var nowD=new Date(), y0=nowD.getFullYear(), m0=nowD.getMonth();          // mois en cours (0-11) déjà versé
+  var nowD=new Date(), y0=nowD.getFullYear(), m0=nowD.getMonth();          // mois en cours (0-11)
   var lastY=years.length?years[years.length-1].year:y0;
   for(var yy=lastY+1; yy<=PROJ_END; yy++) labels.push(String(yy));
   var nL=labels.length, iCur=labels.indexOf(String(y0));
@@ -8983,7 +8990,7 @@ function csqEvoChart(){
   var CSQ_SIM_FROZEN=Object.assign({date:'17/10/2026',val:{},inv:{}},BASE_DIV.csqSim||{});
   var frozen=labels.map(function(l){ return CSQ_SIM_FROZEN.val[l]!=null?CSQ_SIM_FROZEN.val[l]:null; });
   // ── Simulation 2 — DYNAMIQUE : départ = valeur ACTUELLE (aujourd'hui), mois restants de l'année
-  //    (le mois en cours est considéré versé) puis mêmes versements futurs et mêmes rendements.
+  //    (dont ce qui n'est pas encore versé ce mois-ci) puis mêmes versements futurs et mêmes rendements.
   var V0=(typeof CONSEQ_DATA!=='undefined'&&CONSEQ_DATA.valueNow)?CONSEQ_DATA.valueNow:(vals[iCur]||0);
   var projInv=new Array(nL).fill(null), proj={}; SCEN.forEach(function(s){ proj[s.k]=new Array(nL).fill(null); });
   // Versements futurs (simulation actuelle) = montants RÉELLEMENT versés le même mois sur les 12 derniers mois
@@ -8991,17 +8998,23 @@ function csqEvoChart(){
   //   Ex. le 18/10/2026 : nov./déc. = nov./déc. 2025, janv. → oct. = janv. → oct. 2026. Hors assurance capital.
   //   Contribution PERSONNELLE (participant) : montant du DERNIER mois versé, appliqué à tous les mois futurs
   //   — se met à jour automatiquement si le versement personnel change.
-  var ROLL=[0,0,0,0,0,0,0,0,0,0,0,0], _pByM={};
+  //   Mois en cours : un versement pas encore saisi est repris de l'an dernier et reste à venir.
+  var ROLL=[0,0,0,0,0,0,0,0,0,0,0,0], _pByM={}, _ymC=y0+'-'+String(m0+1).padStart(2,'0'), _paye={};
+  (CONSEQ_DATA.tx||[]).forEach(function(t){ if(csqIsInv(t)&&String(t.date).slice(0,7)===_ymC){ _paye[t.cat]=true; } });
   (CONSEQ_DATA.tx||[]).forEach(function(t){ if(typeof csqIsInv==='function'&&!csqIsInv(t)) return;
     if(t.cat==='participant'){ var k=String(t.date).slice(0,7); _pByM[k]=(_pByM[k]||0)+(t.amount||0); return; }
     var ty=+String(t.date).slice(0,4), tm=+String(t.date).slice(5,7)-1;
-    if(ty===(tm<=m0?y0:y0-1)) ROLL[tm]+=(t.amount||0); });
+    if(ty===((tm<m0||(tm===m0&&_paye[t.cat]))?y0:y0-1)) ROLL[tm]+=(t.amount||0); });
   var _pLastM=Object.keys(_pByM).sort().pop(), CSQ_PART_FUT=_pLastM?_pByM[_pLastM]:0;
+  var _resteM=0;   // reste à verser ce mois-ci
+  (CONSEQ_DATA.tx||[]).forEach(function(t){ if(csqIsInv(t)&&t.cat!=='participant'&&!_paye[t.cat]&&String(t.date).slice(0,7)===(y0-1)+_ymC.slice(4)) _resteM+=(t.amount||0); });
+  if(!_paye.participant) _resteM+=CSQ_PART_FUT;
   for(var _rm=0;_rm<12;_rm++) ROLL[_rm]+=CSQ_PART_FUT;
   window._csqRoll=ROLL; window._csqPartFut=CSQ_PART_FUT;
   if(iCur>=0){
     var inv=cumInv[iCur]||0;
-    var V={}; SCEN.forEach(function(s){ V[s.k]=V0; });
+    var _nj=new Date(y0,m0+1,0).getDate(), _frac=(_nj-nowD.getDate())/_nj;   // part du mois en cours encore à courir
+    var V={}; SCEN.forEach(function(s){ V[s.k]=V0*Math.pow(1+s.rate(y0),_frac/12)+_resteM; }); inv+=_resteM;
     for(var y=y0; y<=PROJ_END; y++){
       var _pl=ROLL;
       for(var m=(y===y0?m0+1:0); m<12; m++){
@@ -9026,7 +9039,8 @@ function csqEvoChart(){
     var i26=labels.indexOf(String(y0));
     var _sum=function(a){return a.reduce(function(s,b){return s+b;},0);};
     var _mN=['janv.','févr.','mars','avr.','mai','juin','juil.','août','sept.','oct.','nov.','déc.'];
-    nt.innerHTML='<strong>Versements annuels</strong> — simulation actuelle : '+csqFmt(_sum(ROLL))+' CZK/an (employeur + État : montants réels des 12 derniers mois, '+_mN[(m0+1)%12]+' '+(y0-1)+' → '+_mN[m0]+' '+y0+' ; contribution personnelle : '+csqFmt(CSQ_PART_FUT)+' CZK/mois = dernier versement) · simulation figée : 2026 : '+csqFmt(_sum(CSQ_PLAN.an2026))+' CZK, 2027 → '+PROJ_END+' : '+csqFmt(_sum(CSQ_PLAN.suite))+' CZK/an. '
+    var _mFin=(_paye.employer||_paye.state)?m0:m0-1, _mY=function(n){ var q=new Date(y0,n,1); return _mN[q.getMonth()]+' '+q.getFullYear(); };
+    nt.innerHTML='<strong>Versements annuels</strong> — simulation actuelle : '+csqFmt(_sum(ROLL))+' CZK/an (employeur + État : montants réels des 12 derniers mois, '+_mY(_mFin-11)+' → '+_mY(_mFin)+' ; contribution personnelle : '+csqFmt(CSQ_PART_FUT)+' CZK/mois = dernier versement) · simulation figée : 2026 : '+csqFmt(_sum(CSQ_PLAN.an2026))+' CZK, 2027 → '+PROJ_END+' : '+csqFmt(_sum(CSQ_PLAN.suite))+' CZK/an. '
       +'<strong>Fin '+PROJ_END+'</strong> : simulation actuelle <strong>'+csqFmt(proj.cen[i32])+' CZK</strong> · simulation figée '+csqFmt(CSQ_SIM_FROZEN.val[PROJ_END])+' CZK · investi '+csqFmt(projInv[i32])+' CZK. '
       +'Rendements réels / simulés indiqués sous chaque année. Simulation indicative, non garantie.'; }
   // Rendement sous chaque année : réel (années passées et en cours, même calcul que « Perf. annuelle ») + simulé
@@ -9405,7 +9419,7 @@ function csqFundDetail(){
 }
 function renderConseqSection(){
   if(!CONSEQ_DATA) return;
-  var years=(CONSEQ_DATA.years||[]).slice().sort(function(a,b){return a.year-b.year;});
+  var years=csqYears();
   var totInv=(CONSEQ_DATA.tx||[]).reduce(function(s,t){return s+(csqIsInv(t)?(t.amount||0):0);},0);
   var totIns=(CONSEQ_DATA.tx||[]).reduce(function(s,t){return s+(t.cat==='insurance'?(t.amount||0):0);},0);
   var valNow=(CONSEQ_DATA.valueNow!=null)?CONSEQ_DATA.valueNow:(years.length?years[years.length-1].valueEnd:0);
@@ -9465,7 +9479,7 @@ function renderConseqSection(){
       var _endISO=(i===years.length-1)?new Date().toISOString().slice(0,10):(y.year+'-12-31');
       var _ys=y.year+'-01-01';
       var _xc=null;
-      if(v!=null){
+      if(v!=null && !(i===years.length-1 && (new Date()-new Date(_ys+'T00:00:00'))<30*864e5)){
         var _yf=_csqFlows.filter(function(f){return f.date>=_ys && f.date<=_endISO;});
         var _cfs=[];
         if(prevVal>0) _cfs.push({t:new Date(_ys+'T00:00:00'),a:-prevVal});
@@ -9603,11 +9617,12 @@ function jtYearsAll(){
   var cy=new Date().getFullYear(), cInv={}, cSP={}, cBal={};
   jtAllMoves().filter(function(m){return m.ctr==='CSQ';}).forEach(function(m){ var y=+m.date.slice(0,4);
     if(jtIsInvest(m.type)) cInv[y]=(cInv[y]||0)+m.amt; if(m.type==='SP') cSP[y]=(cSP[y]||0)+m.amt; cBal[y]=(cBal[y]||0)+m.amt; });
-  var cum=0, cBalCum=0, csqNow=jtCsqSummary().val;
-  ys.forEach(function(r){
+  var cum=0, cBalCum=0, csqNow=jtCsqSummary().val, fin=BASE_DIV.jitoCsqFin||{};   // fin : valeur du contrat Conseq au 31/12 (Data_Base)
+  ys.forEach(function(r,i){
+    if(i>0) r.open=ys[i-1].valueEnd;   // ouverture NN + Conseq
     r.invested+=(cInv[r.year]||0); r.SP+=(cSP[r.year]||0); cum+=r.invested; r.cumInv=cum;
     cBalCum+=(cBal[r.year]||0);
-    r.valueEnd=Math.round((r.valueEnd+(r.year===cy?csqNow:cBalCum))*100)/100;
+    r.valueEnd=Math.round((r.valueEnd+(r.year===cy?csqNow:(fin[r.year]!=null?fin[r.year]:cBalCum)))*100)/100;
   });
   return ys;
 }
@@ -14922,8 +14937,9 @@ window.addEventListener('load', () => {
 
   // ---- 1) SYNTHÈSE --------------------------------------------------------
   // ── Performance annuelle par enfant (source: fichier perfo annuelle) ─────────
-  const KIDS_PERF_YEARS = [2007,2008,2009,2010,2011,2012,2013,2014,2015,2016,2017,2018,2019,2020,2021,2022,2023,2024,2025];
   const KIDS_PERF_ANNUAL = BASE_DIV.kidsPerfAnnuelle||{};
+  // Années terminées depuis 2007 : autant que de valeurs de fin d'année enregistrées dans Data_Base
+  const KIDS_PERF_YEARS = Array.from({length:Math.max(0,...Object.values(KIDS_PERF_ANNUAL).map(d=>(d.net||[]).length))},(_,i)=>2007+i).filter(y=>y<new Date().getFullYear());
   function _kidLiveValue(child){
     const rows=kidEdRows().filter(r=> child==null || r.e===child);
     let v=rows.reduce((t,r)=>t+(+r.val||0),0);
@@ -15701,7 +15717,7 @@ window.addEventListener('load', () => {
         <button id="kidEvoValBtn" class="sub-tab active" onclick="kidEvoMode('val')">Valeur & investi cumulé (€)</button>
         <button id="kidEvoPctBtn" class="sub-tab" onclick="kidEvoMode('pct')">Performance annuelle (%)</button></div>
       <div class="card"><div class="chart-wrap" style="height:340px"><canvas id="kidEvoChart"></canvas></div></div>
-      <p style="font-size:11px;color:var(--text2);margin:8px 0 20px">Historique annuel depuis 2007. Le point 2026 (actuel) reflète la valeur actuelle (positions + cash). Graphique et tableau utilisent les mêmes données.</p>
+      <p style="font-size:11px;color:var(--text2);margin:8px 0 20px">Historique annuel depuis 2007. Le point ${new Date().getFullYear()} (actuel) reflète la valeur actuelle (positions + cash). Graphique et tableau utilisent les mêmes données.</p>
       ${kidAnnualTable(label, child)}`;
     b.innerHTML=html;
     drawKidEvo(child);
