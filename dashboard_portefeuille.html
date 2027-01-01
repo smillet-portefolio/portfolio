@@ -6702,7 +6702,7 @@ function renderInfosInto(el, scope) {
     el.innerHTML = head + '<p class="section-desc">Aucun résumé disponible. Il est généré chaque jour (GitHub Actions) et lu depuis l\'onglet « News » du Google Sheet (connectez-vous à Google Sheets).</p>';
     return;
   }
-  // « Autres événements » : sans les publications de sociétés (déjà dans le tableau des publications), triés par date
+  // « Autres événements » : sans les publications de sociétés (déjà dans le calendrier, ou dans le tableau des enfants), triés par date
   const _co = N.stocks.filter(s => s.kind !== 'crypto').map(s => String(s.name||'').toLowerCase().split(/[\s(]/)[0]).filter(w => w.length > 2);
   const _pubRe = /r[ée]sultats|chiffre d'affaires|\bca\b|trading (update|statement)|publication|earnings/i;
   const _ddmm = s => { const m = String(s||'').match(/(\d{1,2})\/(\d{1,2})/); return m ? (m[2].padStart(2,'0') + m[1].padStart(2,'0')) : '9999'; };
@@ -6774,14 +6774,14 @@ function renderInfosInto(el, scope) {
   const cards = (_act.length ? H3('📈 Actions') + GRID + _act.map(card).join('') + '</div>' : '')
     + (_cry.length ? H3('₿ Crypto') + GRID + _cry.map(card).join('') + '</div>' : '')
     + (_th.length ? H3('🌍 Marchés & ETF') + GRID + _th.map(themeCard).join('') + '</div>' : '');
-  // 📅 Prochaines publications de résultats des actions détenues : agenda de la veille (pub.last / pub.next, confirmé ou estimé)
+  // 📅 Prochaines publications (Infos des enfants seulement ; pour les actions de Seb, voir l'onglet Calendrier) : agenda de la veille (pub.last / pub.next, confirmé ou estimé)
   // complété par Yahoo Finance (onglet Dividends_Cal). Publication passée sans nouvelle date -> date estimée (dernière + intervalle).
   const DC = (typeof _divCal === 'function') ? _divCal() : null;
   const today = new Date(); today.setHours(0,0,0,0);
   const td = today.toISOString().slice(0,10);
   const fD = s => s ? new Date(s + 'T00:00:00').toLocaleDateString('fr', {weekday:'short', day:'2-digit', month:'short', year:'numeric'}) : '—';
   const pubRows = N.stocks.filter(s => s.kind !== 'crypto').map(s => pubDates(s, DC)).sort((a, b) => (a.next ? a.next.d : '9999').localeCompare(b.next ? b.next.d : '9999'));
-  const pubTable = pubRows.length ? '<div class="card" style="padding:14px 16px;margin-top:16px"><p style="font-size:13px;font-weight:700;color:var(--text2);text-transform:uppercase;letter-spacing:.3px;margin:0 0 8px">📅 Prochaines publications des actions détenues</p>'
+  const pubTable = scope === 'kids' && pubRows.length ? '<div class="card" style="padding:14px 16px;margin-top:16px"><p style="font-size:13px;font-weight:700;color:var(--text2);text-transform:uppercase;letter-spacing:.3px;margin:0 0 8px">📅 Prochaines publications des actions détenues</p>'
     + '<div style="overflow-x:auto"><table><thead><tr><th>Titre</th><th>Prochaine publication</th><th>Dans</th><th>Statut</th><th>Dernière publication</th></tr></thead><tbody>'
     + pubRows.map(r => { const n = r.next, days = n ? Math.round((new Date(n.d + 'T00:00:00') - today) / 864e5) : null;
         return '<tr><td><strong>' + _infEsc(r.s.name) + '</strong> <span style="font-size:11px;color:var(--text2)">' + _infEsc(r.s.ticker||'') + '</span></td>'
