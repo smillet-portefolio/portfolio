@@ -6149,6 +6149,7 @@ async function gsLoadPriceHistory() {
       // Conseq (Évolution / Performance fonds) : intégrer les nouvelles valeurs de part dès qu'elles sont chargées
       try { if (document.getElementById('csq_evo_tbody') && typeof renderCsqEvoTab === 'function') renderCsqEvoTab(); } catch(e){}
       try { if (typeof renderCsqPerfTab === 'function') renderCsqPerfTab(); } catch(e){}
+      try { if (CONSEQ_DATA && CONSEQ_DATA.funds) csqFundsChart(); } catch(e){}   // YTD par fonds
       try { var _jev = document.getElementById('jt_view_evo'); if (_jev && _jev.style.display !== 'none' && typeof renderJtEvoTab === 'function') renderJtEvoTab(); } catch(e){}
       const sec = document.getElementById('actetf');
       if (sec && sec.classList.contains('active') && typeof renderActEtf === 'function') renderActEtf();
@@ -6683,6 +6684,12 @@ function pubDates(s, DC) {
   }
   return {s, last, next};
 }
+// Pastille de statut d'une publication et sa légende (onglets Infos et Calendrier)
+function pubPastille(st) {
+  const c = st === 'confirmée' ? '#4caf82' : (st === 'estimée' ? '#e8a838' : '#5a8dee');
+  return '<span style="font-size:10.5px;border:1px solid ' + c + ';color:' + c + ';border-radius:10px;padding:1px 8px;white-space:nowrap">' + _infEsc(st) + '</span>';
+}
+const PUB_LEGENDE = 'confirmée = date publiée par la société · prévue (Yahoo) = date annoncée par Yahoo Finance · estimée = déduite de la dernière publication (à confirmer).';
 function renderInfosInto(el, scope) {
   if (!el) return;
   const kidSel = window._kidSel || 'Tous';
@@ -6774,16 +6781,15 @@ function renderInfosInto(el, scope) {
   const td = today.toISOString().slice(0,10);
   const fD = s => s ? new Date(s + 'T00:00:00').toLocaleDateString('fr', {weekday:'short', day:'2-digit', month:'short', year:'numeric'}) : '—';
   const pubRows = N.stocks.filter(s => s.kind !== 'crypto').map(s => pubDates(s, DC)).sort((a, b) => (a.next ? a.next.d : '9999').localeCompare(b.next ? b.next.d : '9999'));
-  const stCol = st => st === 'confirmée' ? '#4caf82' : (st === 'estimée' ? '#e8a838' : '#5a8dee');
   const pubTable = pubRows.length ? '<div class="card" style="padding:14px 16px;margin-top:16px"><p style="font-size:13px;font-weight:700;color:var(--text2);text-transform:uppercase;letter-spacing:.3px;margin:0 0 8px">📅 Prochaines publications des actions détenues</p>'
     + '<div style="overflow-x:auto"><table><thead><tr><th>Titre</th><th>Prochaine publication</th><th>Dans</th><th>Statut</th><th>Dernière publication</th></tr></thead><tbody>'
     + pubRows.map(r => { const n = r.next, days = n ? Math.round((new Date(n.d + 'T00:00:00') - today) / 864e5) : null;
         return '<tr><td><strong>' + _infEsc(r.s.name) + '</strong> <span style="font-size:11px;color:var(--text2)">' + _infEsc(r.s.ticker||'') + '</span></td>'
           + '<td>' + (n ? fD(n.d) + ' <span style="font-size:11px;color:var(--text2)">— ' + _infEsc(n.l) + '</span>' : '—') + '</td>'
           + '<td class="mono">' + (days == null ? '—' : days === 0 ? "aujourd'hui" : days + ' j') + '</td>'
-          + '<td>' + (n ? '<span style="font-size:10.5px;border:1px solid ' + stCol(n.st) + ';color:' + stCol(n.st) + ';border-radius:10px;padding:1px 8px">' + n.st + '</span>' : '') + '</td>'
+          + '<td>' + (n ? pubPastille(n.st) : '') + '</td>'
           + '<td style="font-size:12px;color:var(--text2)">' + (r.last ? fD(r.last.d) + ' — ' + _infEsc(r.last.l) : '—') + '</td></tr>'; }).join('')
-    + '</tbody></table></div><p style="font-size:10.5px;color:var(--text2);margin:6px 0 0">confirmée = date publiée par la société · prévue (Yahoo) = date annoncée par Yahoo Finance · estimée = déduite de la dernière publication (à confirmer).</p></div>' : '';
+    + '</tbody></table></div><p style="font-size:10.5px;color:var(--text2);margin:6px 0 0">' + PUB_LEGENDE + '</p></div>' : '';
   const agenda = pubTable + ((N.agenda||[]).length ? '<div class="card" style="padding:14px 16px;margin-top:16px"><p style="font-size:13px;font-weight:700;color:var(--text2);text-transform:uppercase;letter-spacing:.3px;margin:0 0 8px">📅 Autres événements à venir</p>'
       + N.agenda.map(a => '<div style="font-size:12.5px;margin:3px 0"><strong>'+_infEsc(a.date)+'</strong> — '+_infEsc(a.text)+'</div>').join('') + '</div>' : '');
   el.innerHTML = head
@@ -7856,7 +7862,7 @@ function exoAvisVente() {
 
 // ── 3. Calendrier unique ──────────────────────────────────────────────────────
 const CAL_TYPES = {coupon: ['💶', 'Coupons'], capital: ['🏁', 'Remboursements'], div: ['💸', 'Dividendes'], res: ['📊', 'Résultats'], mens: ['🏠', 'Mensualités'], exo: ['⏳', 'Exonération 3 ans']};
-window._calJours = window._calJours || 60;
+window._calJours = window._calJours || 90;   // 90 jours : couvre les publications trimestrielles de l'onglet Infos
 window._calType  = window._calType  || 'tous';
 function _calPrefs() { try { return JSON.parse(localStorage.getItem('cal_prefs') || '{}') || {}; } catch(e) { return {}; } }
 function calEvents(jours) {
@@ -7886,7 +7892,7 @@ function calEvents(jours) {
   // Résultats d'entreprises (mêmes dates que l'onglet Infos)
   try {
     const N = JSON.parse(localStorage.getItem('news_daily') || 'null'), det = new Set(BOOK2_ROWS.filter(r => r && effCurQty(r) > 0).map(r => r.ticker));
-    ((N && N.stocks) || []).filter(s => s.kind !== 'crypto' && det.has(s.ticker)).forEach(s => { const n = pubDates(s, _divCal()).next; if (n && dans(n.d)) ev.push({d: n.d, ty: 'res', nom: s.name, det: n.l + ' · ' + n.st}); });
+    ((N && N.stocks) || []).filter(s => s.kind !== 'crypto' && det.has(s.ticker)).forEach(s => { const n = pubDates(s, _divCal()).next; if (n && dans(n.d)) ev.push({d: n.d, ty: 'res', nom: s.name, tk: s.ticker, det: n.l, st: n.st}); });
   } catch(e) { console.warn('calendrier résultats:', e); }
   // Mensualités d'hypothèque : reconduites à partir de la dernière saisie
   const pr = _calPrefs().jour || {};
@@ -7924,12 +7930,13 @@ function renderCalendrier() {
   const lignes = S.map(x => {
     const m = x.d.slice(0, 7), dj = _x3Ecart(auj, x.d); let h = '';
     if (m !== mois) { mois = m; const t = S.filter(y => y.d.slice(0, 7) === m).reduce((s, y) => s + (y.eur || 0), 0);
-      h = '<tr style="background:var(--bg3)"><td colspan="4" style="padding:8px 10px;font-weight:700;text-transform:capitalize">' + new Date(m + '-15T12:00:00').toLocaleDateString('fr', {month: 'long', year: 'numeric'}) + '</td><td style="padding:8px 10px;text-align:right;font-weight:700;font-family:\'DM Mono\',monospace;white-space:nowrap">' + (Math.round(t) ? _x3Sgn(t) : '') + '</td></tr>'; }
+      h = '<tr style="background:var(--bg3)"><td colspan="5" style="padding:8px 10px;font-weight:700;text-transform:capitalize">' + new Date(m + '-15T12:00:00').toLocaleDateString('fr', {month: 'long', year: 'numeric'}) + '</td><td style="padding:8px 10px;text-align:right;font-weight:700;font-family:\'DM Mono\',monospace;white-space:nowrap">' + (Math.round(t) ? _x3Sgn(t) : '') + '</td></tr>'; }
     return h + '<tr style="border-bottom:1px solid var(--border)"><td style="padding:8px 10px;white-space:nowrap">' + (x.mois ? 'dans le mois' : new Date(x.d + 'T12:00:00').toLocaleDateString('fr', {weekday: 'short', day: '2-digit', month: 'short'})) + '</td>'
       + '<td style="padding:8px 10px;white-space:nowrap;font-size:12px;color:var(--text2)">' + (x.mois ? '' : dj === 0 ? 'aujourd’hui' : dj === 1 ? 'demain' : 'dans ' + dj + ' j') + '</td>'
       + '<td style="padding:8px 10px;white-space:nowrap">' + CAL_TYPES[x.ty][0] + ' ' + CAL_TYPES[x.ty][1].replace(/s$/, '').replace('Résultat', 'Résultats').replace('3 an', '3 ans') + '</td>'
-      + '<td style="padding:8px 10px"><strong>' + _infEsc(x.nom) + '</strong>' + (x.det ? ' <span style="font-size:12px;color:var(--text2)">' + _infEsc(x.det) + '</span>' : '')
+      + '<td style="padding:8px 10px"><strong>' + _infEsc(x.nom) + '</strong>' + (x.tk ? ' <span style="font-size:11px;color:var(--text2)">' + _infEsc(x.tk) + '</span>' : '') + (x.det ? ' <span style="font-size:12px;color:var(--text2)">' + _infEsc(x.det) + '</span>' : '')
       + (x.ty === 'mens' ? ' <button onclick="calJourMens(\'' + _infEsc(x.id) + '\')" title="Choisir le jour du prélèvement" style="padding:1px 7px;background:none;border:1px solid var(--border2);border-radius:4px;color:var(--text2);cursor:pointer;font-size:11px">✏️ jour</button>' : '') + '</td>'
+      + '<td style="padding:8px 10px">' + (x.st ? pubPastille(x.st) : '') + '</td>'
       + '<td style="padding:8px 10px;text-align:right;white-space:nowrap;font-family:\'DM Mono\',monospace;color:' + (x.eur ? _x3Col(x.eur) : 'var(--text2)') + '">' + (x.eur ? (x.est ? '≈ ' : '') + _x3Sgn(x.eur) : '') + (x.org && x.cur !== 'EUR' ? '<div style="font-size:11px;color:var(--text2)">' + Math.round(x.org).toLocaleString('fr') + ' ' + ({CZK: 'Kč', USD: '$'}[x.cur] || x.cur) + '</div>' : '') + '</td></tr>';
   }).join('');
   el.innerHTML = '<h2 style="font-size:18px;font-weight:700;margin:0 0 4px">📅 Calendrier des ' + J + ' prochains jours</h2><p class="section-desc" style="margin-bottom:14px">Coupons, remboursements, dividendes, résultats d’entreprises et mensualités</p>'
@@ -7937,8 +7944,8 @@ function renderCalendrier() {
         {l: 'Résultats d’entreprises', v: String(nb('res')), s: 'actions que tu détiens'}, {l: 'Prochain événement', v: pro ? _x3Jour(pro.d) : '—', s: pro ? CAL_TYPES[pro.ty][0] + ' ' + _infEsc(pro.nom) : ''}])
     + '<div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px"><div style="display:flex;gap:6px;flex-wrap:wrap">' + _x3Btn('Tout (' + E.length + ')', T === 'tous', "calSet('_calType','tous')")
     + Object.keys(CAL_TYPES).filter(t => nb(t) || t === T).map(t => _x3Btn(CAL_TYPES[t][0] + ' ' + CAL_TYPES[t][1] + ' (' + nb(t) + ')', T === t, "calSet('_calType','" + t + "')")).join('') + '</div><div style="display:flex;gap:6px">' + [30, 60, 90].map(n => _x3Btn(n + ' jours', J === n, "calSet('_calJours'," + n + ')')).join('') + '</div></div>'
-    + '<div class="card" style="padding:0;overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th style="text-align:left">Date</th><th style="text-align:left">Dans</th><th style="text-align:left">Type</th><th style="text-align:left">Détail</th><th style="text-align:right">Montant</th></tr></thead><tbody>' + (lignes || '<tr><td colspan="5" style="padding:14px;color:var(--text2)">Aucun événement dans cette sélection.</td></tr>') + '</tbody></table></div>'
-    + '<p style="font-size:11px;color:var(--text2);margin:10px 0 0">Coupons bruts, convertis au taux du jour. Dividendes nets estimés (≈), à la date de détachement : l’argent arrive en général quelques jours ou semaines plus tard. Mensualités reconduites d’après la dernière saisie dans Immobilier. Dates « estimées » à confirmer. Les comptes des enfants ne sont pas inclus.</p>';
+    + '<div class="card" style="padding:0;overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th style="text-align:left">Date</th><th style="text-align:left">Dans</th><th style="text-align:left">Type</th><th style="text-align:left">Détail</th><th style="text-align:left">Statut</th><th style="text-align:right">Montant</th></tr></thead><tbody>' + (lignes || '<tr><td colspan="6" style="padding:14px;color:var(--text2)">Aucun événement dans cette sélection.</td></tr>') + '</tbody></table></div>'
+    + '<p style="font-size:11px;color:var(--text2);margin:10px 0 0">Coupons bruts, convertis au taux du jour. Dividendes nets estimés (≈), à la date de détachement : l’argent arrive en général quelques jours ou semaines plus tard. Mensualités reconduites d’après la dernière saisie dans Immobilier. Publications : ' + PUB_LEGENDE + ' Les comptes des enfants ne sont pas inclus.</p>';
 }
 
 window._evoPeriod = window._evoPeriod || 'all';
@@ -8948,6 +8955,14 @@ function csqSubmit(){
   csqSave(); renderConseqSection(); csqCloseModal();
 }
 
+// Performance d'un fonds depuis le 1er janvier : valeur de part actuelle / dernière valeur publiée l'année précédente.
+// null si cette référence (publiée après le 10 décembre) n'est pas disponible : rien n'est affiché plutôt qu'un chiffre faux.
+function csqFundYtd(f){
+  var c=CSQ_NAME2CODE[f.name], py=new Date().getFullYear()-1, ref=null, rv=null; if(!c||!(f.nav>0)) return null;
+  [CSQ_NAV_W[c], (typeof PRICE_HISTORY!=='undefined'?PRICE_HISTORY:{})['CONSEQ_'+c]].forEach(function(s){ Object.keys(s||{}).forEach(function(d){
+    if(/^\d{4}-\d{2}-\d{2}$/.test(d)&&d>py+'-12-10'&&d<=py+'-12-31'&&+s[d]>0&&(!ref||d>ref)){ ref=d; rv=+s[d]; } }); });
+  return ref?{p:f.nav/rv-1,d:ref,v:rv}:null;
+}
 function csqFundsChart(){
   var cv=document.getElementById('csq_funds'); if(!cv||typeof Chart==='undefined') return;
   var funds=(CONSEQ_DATA.funds||[]).slice().sort(function(a,b){return b.value-a.value;});
@@ -8961,7 +8976,8 @@ function csqFundsChart(){
   if(leg) leg.innerHTML=funds.map(function(f,i){
     var sn=f.name.replace('Conseq ','').replace(' účastnický fond','').replace(' fond','');
     var pct=tot?(f.value/tot*100):0;
-    var pf=(f.perfYtd!=null)?(' <span style="color:'+(f.perfYtd>=0?'#4caf82':'#e06c6c')+';font-size:10px">'+(f.perfYtd>=0?'+':'')+(f.perfYtd*100).toFixed(1)+'% YTD</span>'):'';
+    var _y=csqFundYtd(f), _yp=_y?Math.round(_y.p*1000)/10+0:0;
+    var pf=_y?(' <span title="Valeur de part '+String(f.nav).replace('.',',')+' contre '+String(_y.v).replace('.',',')+' le '+_y.d.split('-').reverse().join('/')+'" style="color:'+(_yp>=0?'#4caf82':'#e06c6c')+';font-size:10px">'+(_yp>=0?'+':'')+_yp.toFixed(1).replace('.',',')+'% YTD</span>'):'';
     return '<div style="display:flex;align-items:center;gap:6px;padding:4px 0;border-bottom:1px solid var(--border2)"><span style="width:10px;height:10px;border-radius:2px;background:'+cols[i]+';flex-shrink:0"></span><span style="flex:1;font-size:12px" title="'+f.name+'">'+sn+pf+'</span><span class="mono" style="font-size:11px;color:var(--text2)">'+csqFmt(f.value)+' · '+pct.toFixed(1)+'%</span></div>';
   }).join('');
 }
@@ -9027,7 +9043,10 @@ function csqEvoChart(){
     }
   }
   // Plus-value annuelle projetée (années futures) : barres atténuées
-  for(var ip=Math.max(iCur,0)+1; ip>0 && ip<nL; ip++){ if(proj.cen[ip]!=null&&proj.cen[ip-1]!=null){ var g=Math.round((proj.cen[ip]-proj.cen[ip-1])-(projInv[ip]-projInv[ip-1])); pvAnn[ip]=g; barCols[ip]=g>=0?'rgba(76,175,130,0.22)':'rgba(224,108,108,0.25)'; } }
+  // Chaque point = situation FIN d'année : les lignes réelles s'arrêtent à la dernière année terminée, la simulation part de ce point
+  var _raccord=iCur>0&&vals[iCur-1]!=null;
+  if(_raccord){ SCEN.forEach(function(s){ proj[s.k][iCur-1]=vals[iCur-1]; }); projInv[iCur-1]=cumInv[iCur-1]; vals[iCur]=null; cumInv[iCur]=null; }
+  for(var ip=Math.max(iCur,0)+(_raccord?0:1); ip>0 && ip<nL; ip++){ if(proj.cen[ip]!=null&&proj.cen[ip-1]!=null){ var g=Math.round((proj.cen[ip]-proj.cen[ip-1])-(projInv[ip]-projInv[ip-1])); pvAnn[ip]=g; barCols[ip]=g>=0?'rgba(76,175,130,0.22)':'rgba(224,108,108,0.25)'; } }
   if(window._csqEvoChart){try{window._csqEvoChart.destroy();}catch(e){}}
   var _projDs=SCEN.map(function(s,i){ return {type:'line',label:'Simulation actuelle (départ aujourd\'hui)',data:proj[s.k],borderColor:s.col,backgroundColor:'transparent',borderDash:[6,4],fill:false,tension:0.25,borderWidth:2.5,pointRadius:3,spanGaps:false,yAxisID:'y',order:0}; });
   _projDs.push({type:'line',label:'Simulation figée '+CSQ_SIM_FROZEN.date+' (départ fin 2025)',data:frozen,borderColor:'#a78bfa',backgroundColor:'transparent',borderDash:[3,3],fill:false,tension:0.25,borderWidth:1.8,pointRadius:2,pointStyle:'rectRot',spanGaps:false,yAxisID:'y',order:0});
