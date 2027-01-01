@@ -377,12 +377,14 @@
     <button class="tab" onclick="sw('patrimoine',this)">🏦 Patrimoine Total</button>
     <button class="tab active" onclick="sw('dashboard',this)">📊 Dashboard</button>
     <button class="tab" onclick="sw('infos',this)">📰 Infos</button>
+    <button class="tab" onclick="sw('calendrier',this)">📅 Calendrier</button>
     <button class="tab" onclick="sw('controle',this)">🔎 Contrôle</button>
     <button class="tab" onclick="sw('evolution',this)">📈 Évolution</button>
     <button class="tab" onclick="sw('actetf',this)">📉 Actions ETFs +/−</button>
     <button class="tab" onclick="sw('portefeuille',this)">💼 Portefeuille</button>
     <button class="tab" onclick="sw('editeur',this)">✏️ Éditer</button>
     <button class="tab" onclick="sw('clotures',this)">📤 Clôturées</button>
+    <button class="tab" onclick="sw('exo',this)">⏳ Exonération 3 ans</button>
     <button class="tab" onclick="sw('cash',this)">💰 Dépôts & Cash</button>
     <button class="tab" onclick="sw('dividend',this)">💸 Dividendes</button>
     <button class="tab" onclick="sw('actions',this)">Actions directes</button>
@@ -400,6 +402,8 @@
   <!-- ======== INFOS (actualités quotidiennes des actions détenues) ======== -->
   <div id="infos" class="section"></div>
   <div id="controle" class="section"></div>
+  <div id="calendrier" class="section"></div>
+  <div id="exo" class="section"></div>
 
   <!-- ======== PATRIMOINE TOTAL ======== -->
   <div id="patrimoine" class="section"></div>
@@ -1458,6 +1462,8 @@ function sw(id, btn) {
   if (id === 'enfants')      setTimeout(renderEnfants, 50);
   if (id === 'infos')        setTimeout(function(){ renderInfos(); gsLoadNews(); }, 50);
   if (id === 'controle')     setTimeout(function(){ renderControle(); gsLoadBrokers(); }, 50);
+  if (id === 'calendrier')   setTimeout(renderCalendrier, 50);
+  if (id === 'exo')          setTimeout(renderExo, 50);
   if (id === 'dashboard') setTimeout(renderDashboard, 50);
   if (id === 'cash')         setTimeout(renderCashSection, 50);
   if (id === 'dividend')     setTimeout(renderDividendSection, 50);
@@ -5304,6 +5310,7 @@ function openSellLine(i) {
     if (fx) document.getElementById('sl_fx').value = fx.toFixed(6);
   }
 
+  try { exoAvisVente(); } catch(e) { console.warn('exoAvisVente:', e); }
   _modal('sellLineModal', true);
   setTimeout(() => document.getElementById('sl_prix').focus(), 50);
 }
@@ -5846,7 +5853,8 @@ const GS_KEYS = [
   're_cost_extra',
   'ae_pnl_order',
   'div_proj_ov',
-  'ctl_state'
+  'ctl_state',
+  'cal_prefs'
 ];
 
 // ==============================================================================
@@ -5857,7 +5865,7 @@ const GS_AUTOSAVE_SET = new Set(GS_KEYS);
 const GS_USER_SET = new Set([
   'book2_extra_rows','book2_all_rows','book2_overrides','book2_comm',
   'sold_rows','closed_positions','cash_data','oblig_data','dividend_data','conseq_data','conseq_detail_extra','conseq_detail_del','jito_data','kids_div',
-  'direct_sector_overrides', 'div_proj_ov', 'ctl_state'
+  'direct_sector_overrides', 'div_proj_ov', 'ctl_state', 'cal_prefs'
 ]);
 let _gsReady     = false;
 let _gsLoading   = false;
@@ -6144,6 +6152,7 @@ async function gsLoadPriceHistory() {
       try { var _jev = document.getElementById('jt_view_evo'); if (_jev && _jev.style.display !== 'none' && typeof renderJtEvoTab === 'function') renderJtEvoTab(); } catch(e){}
       const sec = document.getElementById('actetf');
       if (sec && sec.classList.contains('active') && typeof renderActEtf === 'function') renderActEtf();
+      try { if (document.getElementById('evolution')?.classList.contains('active')) renderCmpMsci(); } catch(e){}
     }
   } catch(e) { console.error('gsLoadPriceHistory:', e); }
 }
@@ -6657,6 +6666,23 @@ function renderInfos() {
   renderInfosInto(document.getElementById('infos'), 'seb');
   try { if (window._kidSub === 'infos' && document.getElementById('kid_infos')) renderInfosInto(document.getElementById('kid_infos'), 'kids'); } catch(e) {}
 }
+// Dernière et prochaine publication d'une société (onglets Infos et Calendrier)
+function pubDates(s, DC) {
+  const today = new Date(); today.setHours(0,0,0,0);
+  const td = today.toISOString().slice(0,10);
+  const y = DC && DC.items ? (DC.items[s.ticker] || {}) : {}, p = s.pub || {};
+  let last = null;
+  [[p.last && p.last.date, p.last && p.last.label], [y.last_earn, 'Résultats']].forEach(([d, l]) => { if (d && d <= td && (!last || d > last.d)) last = {d, l: l || 'Publication'}; });
+  let next = null;
+  if (p.next && p.next.date && p.next.date >= td) next = {d: p.next.date, l: p.next.label || 'Publication', st: /confirm/i.test(p.next.status||'') ? 'confirmée' : 'estimée'};
+  if (y.next_earn && y.next_earn >= td && (!next || y.next_earn < next.d && next.st !== 'confirmée'))
+    next = {d: y.next_earn, l: 'Résultats', st: y.next_earn_src === 'yahoo' ? 'prévue (Yahoo)' : 'estimée'};
+  if (!next && last) {   // publication passée, pas de nouvelle date connue -> estimation à +3 mois
+    const e = new Date(last.d + 'T00:00:00'); do { e.setMonth(e.getMonth() + 3); } while (e < today);
+    next = {d: e.toISOString().slice(0,10), l: 'Prochaine publication', st: 'estimée'};
+  }
+  return {s, last, next};
+}
 function renderInfosInto(el, scope) {
   if (!el) return;
   const kidSel = window._kidSel || 'Tous';
@@ -6747,20 +6773,7 @@ function renderInfosInto(el, scope) {
   const today = new Date(); today.setHours(0,0,0,0);
   const td = today.toISOString().slice(0,10);
   const fD = s => s ? new Date(s + 'T00:00:00').toLocaleDateString('fr', {weekday:'short', day:'2-digit', month:'short', year:'numeric'}) : '—';
-  const pubRows = N.stocks.filter(s => s.kind !== 'crypto').map(s => {
-    const y = DC && DC.items ? (DC.items[s.ticker] || {}) : {}, p = s.pub || {};
-    let last = null;
-    [[p.last && p.last.date, p.last && p.last.label], [y.last_earn, 'Résultats']].forEach(([d, l]) => { if (d && d <= td && (!last || d > last.d)) last = {d, l: l || 'Publication'}; });
-    let next = null;
-    if (p.next && p.next.date && p.next.date >= td) next = {d: p.next.date, l: p.next.label || 'Publication', st: /confirm/i.test(p.next.status||'') ? 'confirmée' : 'estimée'};
-    if (y.next_earn && y.next_earn >= td && (!next || y.next_earn < next.d && next.st !== 'confirmée'))
-      next = {d: y.next_earn, l: 'Résultats', st: y.next_earn_src === 'yahoo' ? 'prévue (Yahoo)' : 'estimée'};
-    if (!next && last) {   // publication passée, pas de nouvelle date connue -> estimation à +3 mois
-      const e = new Date(last.d + 'T00:00:00'); do { e.setMonth(e.getMonth() + 3); } while (e < today);
-      next = {d: e.toISOString().slice(0,10), l: 'Prochaine publication', st: 'estimée'};
-    }
-    return {s, last, next};
-  }).sort((a, b) => (a.next ? a.next.d : '9999').localeCompare(b.next ? b.next.d : '9999'));
+  const pubRows = N.stocks.filter(s => s.kind !== 'crypto').map(s => pubDates(s, DC)).sort((a, b) => (a.next ? a.next.d : '9999').localeCompare(b.next ? b.next.d : '9999'));
   const stCol = st => st === 'confirmée' ? '#4caf82' : (st === 'estimée' ? '#e8a838' : '#5a8dee');
   const pubTable = pubRows.length ? '<div class="card" style="padding:14px 16px;margin-top:16px"><p style="font-size:13px;font-weight:700;color:var(--text2);text-transform:uppercase;letter-spacing:.3px;margin:0 0 8px">📅 Prochaines publications des actions détenues</p>'
     + '<div style="overflow-x:auto"><table><thead><tr><th>Titre</th><th>Prochaine publication</th><th>Dans</th><th>Statut</th><th>Dernière publication</th></tr></thead><tbody>'
@@ -7426,6 +7439,7 @@ function renderEvolution() {
       <p class="section-desc" style="margin-bottom:20px">Historique quotidien — valeur actuelle et montant investi</p>
       <div id="evo_kpis" style="display:flex;gap:16px;flex-wrap:wrap;margin-bottom:24px"></div>
       <div id="evoAnnualPerf" style="margin-bottom:24px"></div>
+      <div id="evoMsci" style="margin-bottom:24px"></div>
       <div style="background:var(--bg2);border:1px solid var(--border2);border-radius:var(--radius);padding:20px;margin-bottom:24px">
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;flex-wrap:wrap;gap:8px">
           <span style="font-size:13px;font-weight:600">Valeur actuelle vs Investi</span>
@@ -7491,6 +7505,7 @@ function evoBrokerOrder(rows) {
 
 function _renderEvoContent(rows, period) {
   try { renderAnnualPerf(); } catch (e) {}
+  try { renderCmpMsci(); } catch (e) { console.warn('renderCmpMsci:', e); }
   // Delta quotidien HORS dépôts/retraits : on retire la variation de l'investi
   // (dépôt ou retrait = différence d'investi entre le jour et la veille).
   const _allAsc = [...rows].sort((a, b) => a.date.localeCompare(b.date));
@@ -7660,6 +7675,270 @@ function _renderEvoContent(rows, period) {
   // Status
   const status = document.getElementById('evo_status');
   if (status) status.textContent = `${rows.length} jours — ${rows.filter(r=>r.frozen).length} gelés · mis à jour le ${new Date().toLocaleTimeString('fr')}`;
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// COMPARAISON AVEC LE MSCI WORLD · EXONÉRATION TCHÈQUE DES 3 ANS · CALENDRIER
+// ══════════════════════════════════════════════════════════════════════════════
+const _x3Eur = n => (n == null || isNaN(n)) ? '—' : Math.round(n).toLocaleString('fr') + ' €';
+const _x3Sgn = n => (n == null || isNaN(n)) ? '—' : (n >= 0 ? '+' : '') + Math.round(n).toLocaleString('fr') + ' €';
+const _x3Pct = v => v == null ? '—' : (v >= 0 ? '+' : '') + (v * 100).toFixed(1).replace('.', ',') + ' %';
+const _x3Col = v => v == null ? 'var(--text2)' : (v >= 0 ? '#2f8f63' : '#c94f4f');
+const _x3Jour = s => new Date(s + 'T12:00:00').toLocaleDateString('fr', {day: '2-digit', month: 'short', year: 'numeric'});
+const _x3Plus = (s, n) => { const d = new Date(s + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+const _x3Ecart = (a, b) => Math.round((new Date(b + 'T12:00:00Z') - new Date(a + 'T12:00:00Z')) / 864e5);
+const _x3Auj = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+const _x3Cartes = l => '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:16px">' + l.map(k =>
+  '<div style="background:var(--bg2);border:1px solid var(--border2);border-radius:8px;padding:12px 16px"><div style="font-size:11px;color:var(--text2);margin-bottom:4px">' + k.l + '</div><div style="font-size:18px;font-weight:700;color:' + (k.c || 'var(--text)') + '">' + k.v + '</div>' + (k.s ? '<div style="font-size:11px;color:var(--text2);margin-top:2px">' + k.s + '</div>' : '') + '</div>').join('') + '</div>';
+const _x3Btn = (t, on, act) => '<button class="filter-btn' + (on ? ' active' : '') + '" onclick="' + act + '">' + t + '</button>';
+
+// ── 1. Moi contre le MSCI World (mêmes dépôts, mêmes dates) ───────────────────
+// Cours publics de l'ETF Xtrackers MSCI World 1C (XDWD.DE, €, dividendes réinvestis) avant le début de l'onglet Historique_Prix.
+const MSCIW_HIST = {"2025-10-20":119.735,"2025-10-21":120.215,"2025-10-22":119.52,"2025-10-23":120.02,"2025-10-27":121.76,"2025-10-28":121.96,"2025-10-29":122.18,"2025-10-30":122.34,"2025-10-31":122.26,"2025-11-03":122.43,"2025-11-04":121.925,"2025-11-05":122.11,"2025-11-06":120.335,"2025-11-07":118.805,"2025-11-10":121.18,"2025-11-11":121.68,"2025-11-12":122.375,"2025-11-13":120.69,"2025-11-14":120.525,"2025-11-17":120.085,"2025-11-18":118.465,"2025-11-19":118.675,"2025-11-20":119.425,"2025-11-21":118.36,"2025-11-24":119.75,"2025-11-25":120.09,"2025-11-26":121.52,"2025-11-27":121.405,"2025-11-28":121.89,"2025-12-01":121.405,"2025-12-02":121.41,"2025-12-03":121.43,"2025-12-04":121.725,"2025-12-05":122.17,"2025-12-08":121.965,"2025-12-09":122.09,"2025-12-10":121.805,"2025-12-11":121.315,"2025-12-12":120.635,"2025-12-15":120.745,"2025-12-16":119.955,"2025-12-17":119.375,"2025-12-18":120.81,"2025-12-19":121.295,"2025-12-22":121.56,"2025-12-23":121.845,"2025-12-29":122.015,"2025-12-30":122.23,"2026-01-02":121.725,"2026-01-05":123.3,"2026-01-06":123.725,"2026-01-07":124.09,"2026-01-08":123.87,"2026-01-09":124.91,"2026-01-12":124.835,"2026-01-13":125.055,"2026-01-14":124.255,"2026-01-15":125.745,"2026-01-16":125.585,"2026-01-19":123.74,"2026-01-20":122.66,"2026-01-21":122.74,"2026-01-22":123.565,"2026-01-23":123.39,"2026-01-26":122.915,"2026-01-27":122.75,"2026-01-28":122.85,"2026-01-29":121.86,"2026-01-30":122.785,"2026-02-02":124.07,"2026-02-03":123.555,"2026-02-04":123.245,"2026-02-05":122.05,"2026-02-06":123.205,"2026-02-09":123.845,"2026-02-10":124.085,"2026-02-11":124.065,"2026-02-12":122.95,"2026-02-13":122.75,"2026-02-16":122.52,"2026-02-17":122.845,"2026-02-18":124.225,"2026-02-19":124.005,"2026-02-20":124.445,"2026-02-23":123.45,"2026-02-24":124.025,"2026-02-25":124.995,"2026-02-26":124.7,"2026-02-27":124.14,"2026-03-02":124.59,"2026-03-03":123.11,"2026-03-04":124.465,"2026-03-05":123.83,"2026-03-09":121.9,"2026-03-10":123.615,"2026-03-11":123.18,"2026-03-12":122.49,"2026-03-13":122.325,"2026-03-16":122.665,"2026-03-17":122.935,"2026-03-18":122.15,"2026-03-19":120.095,"2026-03-20":118.875,"2026-03-23":119.36,"2026-03-24":119.36,"2026-03-25":120.53,"2026-03-26":119.25,"2026-03-27":117.525,"2026-03-30":118.32,"2026-03-31":118.22,"2026-04-01":120.66,"2026-04-02":120.74,"2026-04-07":119.995,"2026-04-08":123.1,"2026-04-09":123.27,"2026-04-10":123.55,"2026-04-13":123.535,"2026-04-14":124.92,"2026-04-15":125.36,"2026-04-16":126.13,"2026-04-17":127.605,"2026-04-20":127.11,"2026-04-21":126.965,"2026-04-22":127.53,"2026-04-23":127.965,"2026-04-24":127.69,"2026-04-27":127.535,"2026-04-28":127.095,"2026-04-29":127.155,"2026-04-30":127.95,"2026-05-04":128.375,"2026-05-05":129.45};
+const CMP_BOURSE = ['linxea', 'saxo', 'ibkr', 't212', 'jito', 'xtb'];
+window._cmpPeriode = window._cmpPeriode || 'all';
+window._cmpPerim   = window._cmpPerim   || 'tot';
+let _cmpChart = null;
+function cmpCours() {
+  const m = Object.assign({}, MSCIW_HIST);
+  const ph = (typeof PRICE_HISTORY !== 'undefined' && PRICE_HISTORY['XDWD.DE']) || {};
+  Object.keys(ph).forEach(d => { if (+ph[d] > 0) m[d] = +ph[d]; });
+  const p = (typeof CURRENT_PRICES !== 'undefined') ? CURRENT_PRICES['XDWD.DE'] : null, auj = _x3Auj(), dj = Object.keys(m).sort().pop();
+  if (p && p.price > 0 && (!p.currency || p.currency === 'EUR') && m[auj] == null && dj && _x3Ecart(dj, auj) <= 5) m[auj] = +p.price;
+  return Object.keys(m).sort().map(d => [d, m[d]]);
+}
+function cmpCompute(periode, perim) {
+  const som = (r, pre) => perim === 'tot' ? (r[pre + 'total'] || 0) : CMP_BOURSE.reduce((s, k) => s + (+r[pre + k] || 0), 0);
+  let rows = getEvoRows().filter(r => r && r.date && r.act_total > 0).sort((a, b) => a.date.localeCompare(b.date))
+    .map(r => ({d: r.date, act: som(r, 'act_'), inv: som(r, 'inv_')}));
+  const C = cmpCours(); if (!C.length) return null;
+  rows = rows.filter(r => r.d >= C[0][0]);
+  if (rows.length < 2) return null;
+  const fin = rows[rows.length - 1].d;
+  if (periode !== 'all') {
+    let lim;
+    if (periode === 'ytd') lim = _x3Plus(fin.slice(0, 4) + '-01-01', -1);
+    else { const d = new Date(fin + 'T12:00:00Z'); d.setUTCMonth(d.getUTCMonth() - {'1y': 12, '6m': 6, '3m': 3}[periode]); lim = d.toISOString().slice(0, 10); }
+    let i0 = 0; rows.forEach((r, i) => { if (r.d <= lim) i0 = i; });
+    rows = rows.slice(i0);
+  }
+  if (rows.length < 2) return null;
+  let k = 0; const px = d => { while (k + 1 < C.length && C[k + 1][0] <= d) k++; return C[k]; };
+  const p0 = px(rows[0].d)[1];
+  let parts = rows[0].act / p0, dern = null, net = 0;
+  const T = Math.max(1, _x3Ecart(rows[0].d, fin)); let cap = rows[0].act;
+  const pts = rows.map((r, i) => {
+    const c = px(r.d); dern = c[0];
+    if (i) { const f = r.inv - rows[i - 1].inv; parts += f / c[1]; net += f; cap += f * _x3Ecart(r.d, fin) / T; }
+    return {d: r.d, moi: r.act, idx: parts * c[1]};
+  });
+  const L = pts[pts.length - 1], gM = L.moi - rows[0].act - net, gI = L.idx - rows[0].act - net;
+  return {pts, debut: rows[0].d, fin, depart: rows[0].act, net, moi: L.moi, idx: L.idx, gM, gI, pM: cap > 0 ? gM / cap : null, pI: cap > 0 ? gI / cap : null, retard: _x3Ecart(dern, fin), dern};
+}
+function cmpSet(k, v) { window[k] = v; renderCmpMsci(); }
+function renderCmpMsci() {
+  const el = document.getElementById('evoMsci'); if (!el) return;
+  const P = window._cmpPeriode, Q = window._cmpPerim, R = cmpCompute(P, Q);
+  if (_cmpChart) { try { _cmpChart.destroy(); } catch(e) {} _cmpChart = null; }
+  const barre = '<div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px"><div style="display:flex;gap:6px;flex-wrap:wrap">'
+    + _x3Btn('Tout le portefeuille', Q === 'tot', "cmpSet('_cmpPerim','tot')") + _x3Btn('Courtiers en bourse seulement', Q === 'bourse', "cmpSet('_cmpPerim','bourse')") + '</div><div style="display:flex;gap:6px;flex-wrap:wrap">'
+    + [['all', 'Tout'], ['1y', '1 an'], ['ytd', 'Année'], ['6m', '6 mois'], ['3m', '3 mois']].map(x => _x3Btn(x[1], P === x[0], "cmpSet('_cmpPeriode','" + x[0] + "')")).join('') + '</div></div>';
+  const cadre = c => '<div style="background:var(--bg2);border:1px solid var(--border2);border-radius:var(--radius);padding:16px 20px"><div style="font-size:13px;font-weight:600;margin-bottom:4px">⚖️ Mon portefeuille contre le MSCI World</div><p style="font-size:12px;color:var(--text2);margin:0 0 12px">Même valeur de départ, puis mêmes dépôts et retraits aux mêmes dates, placés dans un simple ETF MSCI World</p>' + barre + c + '</div>';
+  if (!R) { el.innerHTML = cadre('<p style="font-size:13px;color:var(--text2)">Pas encore assez de jours dans cette période, ou données non chargées (connecte-toi à Google).</p>'); return; }
+  const diff = R.moi - R.idx;
+  el.innerHTML = cadre(_x3Cartes([
+      {l: 'Mon portefeuille', v: _x3Eur(R.moi), s: 'gain ' + _x3Sgn(R.gM)},
+      {l: 'Avec le MSCI World', v: _x3Eur(R.idx), s: 'gain ' + _x3Sgn(R.gI)},
+      {l: 'Écart', v: _x3Sgn(diff), c: _x3Col(diff), s: diff >= 0 ? 'en ma faveur' : 'en faveur de l’indice'},
+      {l: 'Ma performance', v: _x3Pct(R.pM), c: _x3Col(R.pM), s: 'MSCI World : ' + _x3Pct(R.pI)}])
+    + '<div style="position:relative;height:300px"><canvas id="cmpMsciChart" role="img" aria-label="Courbes comparées : mon portefeuille et le MSCI World"></canvas></div>'
+    + (R.retard > 6 ? '<p style="font-size:12px;color:#b7791f;margin:10px 0 0">⚠️ Dernier cours connu de l’indice : ' + _x3Jour(R.dern) + '. La fin de la courbe n’est pas à jour.</p>' : '')
+    + '<p style="font-size:11px;color:var(--text2);margin:10px 0 0">Du ' + _x3Jour(R.debut) + ' au ' + _x3Jour(R.fin) + ' · dépôts nets sur la période : ' + _x3Sgn(R.net) + '. Indice : ETF Xtrackers MSCI World (XDWD), en euros, frais de l’ETF et dividendes réinvestis compris, hors frais d’achat et impôts. '
+    + (Q === 'tot' ? 'Ta valeur comprend aussi le cash, les obligations et la crypto.' : 'Courtiers : Linxea, Saxo, IBKR, Trading 212 (toi et Jito), XTB, avec leur cash et les obligations Saxo.') + ' Performance pondérée par la date des dépôts, non annualisée.</p>');
+  const cv = document.getElementById('cmpMsciChart'); if (!cv || typeof Chart === 'undefined') return;
+  const css = getComputedStyle(document.documentElement), txt = (css.getPropertyValue('--text2') || '#7a7570').trim();
+  _cmpChart = new Chart(cv, {type: 'line',
+    data: {labels: R.pts.map(p => p.d), datasets: [
+      {label: 'Mon portefeuille', data: R.pts.map(p => p.moi), borderColor: '#5a8dee', backgroundColor: 'transparent', borderWidth: 2.5, pointRadius: 0, tension: 0.2},
+      {label: 'MSCI World, mêmes dépôts', data: R.pts.map(p => p.idx), borderColor: '#f97316', backgroundColor: 'transparent', borderWidth: 2, borderDash: [6, 4], pointRadius: 0, tension: 0.2}]},
+    options: {responsive: true, maintainAspectRatio: false, interaction: {mode: 'index', intersect: false},
+      plugins: {legend: {labels: {color: txt, font: {size: 12}}}, tooltip: {callbacks: {label: c => c.dataset.label + ' : ' + _x3Eur(c.raw), footer: it => it.length > 1 ? 'Écart : ' + _x3Sgn(it[0].raw - it[1].raw) : ''}}},
+      scales: {x: {ticks: {color: txt, maxTicksLimit: 8}, grid: {color: 'rgba(0,0,0,0.05)'}}, y: {ticks: {color: txt, callback: v => Math.round(v / 1000) + 'k €'}, grid: {color: 'rgba(0,0,0,0.05)'}}}}});
+}
+
+// ── 2. Exonération tchèque après 3 ans de détention ───────────────────────────
+// La durée entre l'achat et la vente doit DÉPASSER 3 ans : premier jour possible = date d'achat + 3 ans + 1 jour.
+const EXO_LIMITE_CZK = 100000;
+window._exoFiltre = window._exoFiltre || 'tous';
+window._exoOuvert = window._exoOuvert || {};
+function exoDate(achat) {
+  if (!/^\d{4}-\d{2}-\d{2}/.test(String(achat || ''))) return null;
+  const d = new Date(String(achat).slice(0, 10) + 'T12:00:00Z'); d.setUTCFullYear(d.getUTCFullYear() + 3); d.setUTCDate(d.getUTCDate() + 1);
+  return d.toISOString().slice(0, 10);
+}
+const _exoCrypto = r => /crypto/i.test(r.typeInv || '') || /^(ledger|binance|finst)$/i.test(r.broker || '') || /^(BTC|ETH)\b/i.test(r.ticker || '');
+const _exoJito = b => /JITO/i.test(b || '');
+const _exoHors = b => /^LINXEA$/i.test(b || '');   // assurance-vie : pas une vente de titres en direct
+function exoLots() {
+  const auj = _x3Auj();
+  return (typeof BOOK2_ROWS !== 'undefined' ? BOOK2_ROWS : []).filter(r => r && !_exoHors(r.broker) && effCurQty(r) > 0).map(r => {
+    const inf = CURRENT_PRICES[r.ticker], cout = r.costEur != null ? +r.costEur : (toEur(r.cost, r.currency) || 0), q = effCurQty(r);
+    const val = inf && inf.price ? (toEur(q * inf.price, inf.currency || r.currency) || cout) : cout, exo = exoDate(r.date);
+    return {r, q, cout, val, pv: val - cout, exo, j: exo ? _x3Ecart(auj, exo) : null, crypto: _exoCrypto(r), jito: _exoJito(r.broker)};
+  });
+}
+function exoVentes(annee) {
+  const v = {titres: 0, crypto: 0, jito: 0, pvT: 0, pvC: 0, n: 0, exo: 0}, tx = (FX_RATES && FX_RATES.CZK) || 1 / 25;
+  let all = []; try { all = JSON.parse(localStorage.getItem('closed_positions') || '[]'); } catch(e) {}
+  all.filter(p => p && String(p.dateSell || '').slice(0, 4) === String(annee) && !_exoHors(p.broker)).forEach(p => {
+    const czk = (+p.saleEur || 0) / tx, e = exoDate(p.dateAchat);
+    if (_exoJito(p.broker)) { v.jito += czk; return; }
+    v.n++;
+    const libre = e && String(p.dateSell).slice(0, 10) >= e;   // déjà exonéré par les 3 ans : compte dans la limite, pas dans le résultat imposable
+    if (libre) v.exo += czk;
+    const pv = libre ? 0 : (+p.pnl || 0);
+    if (_exoCrypto(p)) { v.crypto += czk; v.pvC += pv; } else { v.titres += czk; v.pvT += pv; }
+  });
+  return v;
+}
+function exoSet(f) { window._exoFiltre = f; renderExo(); }
+function exoToggle(i) { const k = (window._exoCles || [])[i]; if (k) { window._exoOuvert[k] = !window._exoOuvert[k]; renderExo(); } }
+const _exoDans = j => j == null ? 'date d’achat inconnue' : j <= 0 ? 'délai atteint' : j < 60 ? 'dans ' + j + ' j' : j < 730 ? 'dans ' + Math.round(j / 30.44) + ' mois' : 'dans ' + (j / 365.25).toFixed(1).replace('.', ',') + ' ans';
+function renderExo() {
+  const el = document.getElementById('exo'); if (!el) return;
+  const F = window._exoFiltre, tous = exoLots();
+  const L = tous.filter(x => F === 'tous' ? !x.jito : F === 'titres' ? !x.jito && !x.crypto : F === 'crypto' ? !x.jito && x.crypto : x.jito);
+  const an = new Date().getFullYear(), V = exoVentes(an);
+  const czk = n => Math.round(n).toLocaleString('fr') + ' Kč';
+  const ok = L.filter(x => x.j != null && x.j <= 0), av = L.filter(x => x.j > 0).sort((a, b) => a.j - b.j), an1 = av.filter(x => x.j <= 365);
+  const som = (a, k) => a.reduce((s, x) => s + x[k], 0);
+  const G = {}; L.forEach(x => { const k = x.r.ticker || x.r.isin || x.r.name; (G[k] = G[k] || []).push(x); });
+  const grp = Object.keys(G).map(k => { const g = G[k].sort((a, b) => String(a.exo || '9').localeCompare(String(b.exo || '9'))); return {k, g, pro: g.find(x => x.j > 0)}; })
+    .sort((a, b) => String(a.g[0].exo || '9').localeCompare(String(b.g[0].exo || '9')));
+  window._exoCles = grp.map(x => x.k);
+  const limite = (l, m, pv) => ({l: l + ' en ' + an, v: czk(m), c: m > EXO_LIMITE_CZK ? '#b7791f' : 'var(--text)', s: (m > EXO_LIMITE_CZK ? 'au-dessus' : 'sous la limite') + ' de ' + czk(EXO_LIMITE_CZK) + ' · résultat ' + _x3Sgn(pv)});
+  const cartes = [
+    {l: 'Délai de 3 ans atteint', v: _x3Eur(som(ok, 'val')), c: ok.length ? '#2f8f63' : 'var(--text)', s: ok.length + ' lot' + (ok.length > 1 ? 's' : '') + ' sur ' + L.length + (ok.length ? ' · plus-value ' + _x3Sgn(som(ok, 'pv')) : '')},
+    {l: 'Prochain lot', v: av.length ? _x3Jour(av[0].exo) : '—', s: av.length ? _infEsc(av[0].r.name) + ' · ' + _exoDans(av[0].j) : ''},
+    {l: 'D’ici 12 mois', v: _x3Eur(som(an1, 'val')), s: an1.length + ' lot' + (an1.length > 1 ? 's' : '')}];
+  if (F === 'jito') cartes.push({l: 'Vendu par Jito en ' + an, v: czk(V.jito), c: V.jito > EXO_LIMITE_CZK ? '#b7791f' : 'var(--text)', s: 'limite de ' + czk(EXO_LIMITE_CZK) + ' par personne'});
+  else { if (F !== 'crypto') cartes.push(limite('Titres vendus', V.titres, V.pvT)); if (F !== 'titres') cartes.push(limite('Cryptos vendues', V.crypto, V.pvC)); }
+  const td = 'padding:8px 10px', num = td + ';text-align:right;white-space:nowrap;font-family:\'DM Mono\',monospace';
+  const corps = grp.map((x, i) => {
+    const g = x.g, o = window._exoOuvert[x.k], libre = g.filter(y => y.j != null && y.j <= 0), p = g[0], d = g[g.length - 1], pv = som(g, 'pv');
+    const nb = [...new Set(g.map(y => y.r.broker))].join(', ');
+    return '<tr style="border-bottom:1px solid var(--border)"><td style="' + td + '"><button onclick="exoToggle(' + i + ')" aria-expanded="' + !!o + '" style="background:none;border:none;color:var(--text);font:inherit;cursor:pointer;text-align:left;padding:0"><span style="color:var(--text2)">' + (o ? '▾' : '▸') + '</span> <strong>' + _infEsc(p.r.name) + '</strong> <span style="font-size:11px;color:var(--text2)">' + _infEsc(p.r.ticker || '') + '</span></button></td>'
+      + '<td style="' + td + ';font-size:12px;color:var(--text2)">' + _infEsc(nb) + '</td><td style="' + num + '">' + g.length + '</td><td style="' + num + '">' + _x3Eur(som(g, 'val')) + '</td><td style="' + num + ';color:' + _x3Col(pv) + '">' + _x3Sgn(pv) + '</td>'
+      + '<td style="' + num + '">' + (libre.length ? _x3Eur(som(libre, 'val')) : '—') + '</td><td style="' + td + ';white-space:nowrap">' + (x.pro ? _x3Jour(x.pro.exo) + ' <span style="font-size:11px;color:var(--text2)">' + _exoDans(x.pro.j) + '</span>' : libre.length === g.length ? '<span style="color:#2f8f63">tous les lots</span>' : '—') + '</td>'
+      + '<td style="' + td + ';white-space:nowrap">' + (d.exo ? _x3Jour(d.exo) : '—') + '</td></tr>'
+      + (o ? g.map(y => '<tr style="background:var(--bg3);font-size:12px"><td style="padding:5px 10px 5px 30px">Acheté le ' + (y.r.date ? _x3Jour(String(y.r.date).slice(0, 10)) : '—') + '</td><td style="padding:5px 10px;color:var(--text2)">' + _infEsc(y.r.broker) + '</td><td style="' + num + ';padding:5px 10px">' + y.q.toLocaleString('fr', {maximumFractionDigits: 6}) + '</td><td style="' + num + ';padding:5px 10px">' + _x3Eur(y.val) + '</td><td style="' + num + ';padding:5px 10px;color:' + _x3Col(y.pv) + '">' + _x3Sgn(y.pv) + '</td><td></td><td colspan="2" style="padding:5px 10px;white-space:nowrap' + (y.j != null && y.j <= 0 ? ';color:#2f8f63' : '') + '">' + (y.exo ? _x3Jour(y.exo) + ' · ' : '') + _exoDans(y.j) + '</td></tr>').join('') : '');
+  }).join('');
+  el.innerHTML = '<h2 style="font-size:18px;font-weight:700;margin:0 0 4px">⏳ Exonération tchèque des 3 ans</h2><p class="section-desc" style="margin-bottom:14px">Pour chaque achat, le premier jour où la plus-value peut être exonérée d’impôt en République tchèque</p>'
+    + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px">' + [['tous', 'Tout'], ['titres', 'Actions et ETF'], ['crypto', 'Crypto'], ['jito', 'Compte de Jito']].map(x => _x3Btn(x[1], F === x[0], "exoSet('" + x[0] + "')")).join('') + '</div>'
+    + _x3Cartes(cartes)
+    + '<div class="card" style="padding:0;overflow:auto;max-height:70vh"><table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th style="text-align:left">Titre</th><th style="text-align:left">Courtier</th><th style="text-align:right">Lots</th><th style="text-align:right">Valeur</th><th style="text-align:right">Plus-value</th><th style="text-align:right">Délai atteint</th><th style="text-align:left">Prochain lot</th><th style="text-align:left">Dernier lot</th></tr></thead><tbody>'
+    + (corps || '<tr><td colspan="8" style="padding:14px;color:var(--text2)">Aucun lot dans cette sélection.</td></tr>') + '</tbody></table></div>'
+    + '<div class="card" style="padding:14px 16px;margin-top:14px;font-size:12px;line-height:1.55;color:var(--text2)"><strong style="color:var(--text)">Règles utilisées (loi 586/1992 Sb., § 4, vérifiées le 31/12/2026)</strong><ul style="margin:6px 0 0;padding-left:18px"><li>Titres et cryptos : la durée entre l’achat et la vente doit dépasser 3 ans.</li><li>Avant 3 ans, une vente reste exonérée si le total vendu dans l’année ne dépasse pas 100 000 Kč, par personne. C’est le montant des ventes qui compte, pas le gain. Titres et cryptos sont comptés séparément.</li><li>Une perte ne réduit que les gains imposables du même type, la même année.</li><li>À confirmer avec un conseiller fiscal : l’ordre des lots vendus en cas de vente partielle (« premier acheté, premier vendu » ou prix moyen) et le traitement des ETF étrangers.</li></ul><p style="margin:8px 0 0">Non inclus : Linxea (assurance-vie), les obligations et les comptes des enfants. Les ventes sont converties au taux du jour, pas au taux fiscal. Outil indicatif, pas un avis fiscal.</p></div>';
+}
+// Avertissement dans la fenêtre « Vendre »
+function exoAvisVente() {
+  const el = document.getElementById('sell_exo'), r = (typeof BOOK2_ROWS !== 'undefined') ? BOOK2_ROWS[_sellIdx] : null; if (!el) return;
+  const ex = r && !_exoHors(r.broker) ? exoDate(r.date) : null, dv = (document.getElementById('sl_date') || {}).value;
+  if (!ex || !dv) { el.style.display = 'none'; return; }
+  const j = _x3Ecart(dv, ex), ok = j <= 0;
+  const vieux = BOOK2_ROWS.filter(x => x && x !== r && x.ticker === r.ticker && _exoJito(x.broker) === _exoJito(r.broker) && !_exoHors(x.broker) && x.date && x.date < r.date).sort((a, b) => a.date.localeCompare(b.date))[0];
+  el.style.display = 'block';
+  el.style.borderColor = ok ? '#2f8f63' : j <= 180 ? '#c94f4f' : '#d99a2b';
+  el.innerHTML = ok ? '✅ Acheté il y a plus de 3 ans : la plus-value peut être exonérée en République tchèque.'
+    : (j <= 180 ? '🛑 <strong>Exonération proche.</strong> ' : '⏳ ') + 'Acheté le ' + _x3Jour(String(r.date).slice(0, 10)) + '. À cette date de vente, il manque <strong>' + (j < 60 ? j + ' jour' + (j > 1 ? 's' : '') : Math.round(j / 30.44) + ' mois') + '</strong> pour l’exonération des 3 ans, possible à partir du <strong>' + _x3Jour(ex) + '</strong>.'
+      + (vieux ? '<br>Tu as un lot plus ancien de ce titre, acheté le ' + _x3Jour(String(vieux.date).slice(0, 10)) + ' (' + _infEsc(vieux.broker) + '). Avec la règle « premier acheté, premier vendu », l’impôt regarderait d’abord ce lot.' : '');
+}
+
+// ── 3. Calendrier unique ──────────────────────────────────────────────────────
+const CAL_TYPES = {coupon: ['💶', 'Coupons'], capital: ['🏁', 'Remboursements'], div: ['💸', 'Dividendes'], res: ['📊', 'Résultats'], mens: ['🏠', 'Mensualités'], exo: ['⏳', 'Exonération 3 ans']};
+window._calJours = window._calJours || 60;
+window._calType  = window._calType  || 'tous';
+function _calPrefs() { try { return JSON.parse(localStorage.getItem('cal_prefs') || '{}') || {}; } catch(e) { return {}; } }
+function calEvents(jours) {
+  const t0 = _x3Auj(), t1 = _x3Plus(t0, jours), dans = d => d && d >= t0 && d <= t1, ev = [];
+  // Obligations : coupons et remboursements (deux lignes de la même obligation sont regroupées)
+  const ob = {};
+  (typeof OBLIG_DATA !== 'undefined' ? OBLIG_DATA : []).forEach(p => (p.echeancier || []).filter(e => dans(e.date)).forEach(e => {
+    [['coupon', echIntEur(p, e), +e.interet || 0], ['capital', echCapEur(p, e), +e.capital || 0]].forEach(([ty, eur, org]) => {
+      if (!(eur > 0)) return;
+      const k = ty + '|' + p.nom + '|' + p.plateforme + '|' + e.date; ob[k] = ob[k] || {d: e.date, ty, nom: p.nom, det: p.plateforme, eur: 0, org: 0, cur: p.currency || 'EUR'}; ob[k].eur += eur; ob[k].org += org;
+    });
+  }));
+  Object.values(ob).forEach(x => ev.push(x));
+  // Dividendes : détachements à venir, et versements déjà détachés mais pas encore payés
+  try {
+    const P = divProjCompute(); (P ? P.ev : []).filter(e => dans(e.date)).forEach(e => ev.push({d: e.date, ty: 'div', nom: e.name, det: 'détachement · ' + e.src, eur: e.netEur, est: true}));
+    const DC = _divCal(), R = {b: 0, n: 0}; (typeof DIVIDEND_DATA !== 'undefined' ? DIVIDEND_DATA : []).forEach(d => { if (d.brutEur > 0) { R.b += d.brutEur; R.n += d.netEur || 0; } });
+    Object.entries((DC && DC.items) || {}).forEach(([tk, it]) => {
+      const der = (it.divs || []).filter(x => x[0] < t0).pop(); if (!dans(it.next_pay) || !der || _x3Ecart(der[0], it.next_pay) > 75) return;
+      if ((it.next_ex && it.next_ex <= it.next_pay)) return;   // versement lié à un détachement à venir, déjà affiché
+      const q = BOOK2_ROWS.filter(r => r && r.ticker === tk && String(r.date) < der[0]).reduce((s, r) => s + effCurQty(r), 0); if (!(q > 0)) return;
+      const D = DIVIDEND_DATA.filter(d => d.ticker === tk && d.brutEur > 0), rb = D.reduce((s, d) => s + d.brutEur, 0), rn = D.reduce((s, d) => s + (d.netEur || 0), 0);
+      if (D.some(d => d.date >= der[0])) return;               // déjà encaissé et saisi
+      ev.push({d: it.next_pay, ty: 'div', nom: it.name || tk, det: 'versement · détaché le ' + _x3Jour(der[0]), eur: q * der[1] * ((DC.fx || {})[it.currency] || 1) * (rb ? rn / rb : R.b ? R.n / R.b : 0.75), est: true});
+    });
+  } catch(e) { console.warn('calendrier dividendes:', e); }
+  // Résultats d'entreprises (mêmes dates que l'onglet Infos)
+  try {
+    const N = JSON.parse(localStorage.getItem('news_daily') || 'null'), det = new Set(BOOK2_ROWS.filter(r => r && effCurQty(r) > 0).map(r => r.ticker));
+    ((N && N.stocks) || []).filter(s => s.kind !== 'crypto' && det.has(s.ticker)).forEach(s => { const n = pubDates(s, _divCal()).next; if (n && dans(n.d)) ev.push({d: n.d, ty: 'res', nom: s.name, det: n.l + ' · ' + n.st}); });
+  } catch(e) { console.warn('calendrier résultats:', e); }
+  // Mensualités d'hypothèque : reconduites à partir de la dernière saisie
+  const pr = _calPrefs().jour || {};
+  (typeof REAL_ESTATE !== 'undefined' ? REAL_ESTATE : []).filter(a => a && a.hasLedger).forEach(a => {
+    const l = _reMortList(a.id).slice().sort((x, y) => x.m.localeCompare(y.m)), der = l[l.length - 1]; if (!der) return;
+    const mt = (+der.principal || 0) + (+der.interest || 0) + (+der.insur || 0), j = +pr[a.id] || 0;
+    let [y, m] = t0.split('-').map(Number);
+    for (let i = 0; i < 5; i++) {
+      const ms = y + '-' + String(m).padStart(2, '0');
+      const fm = new Date(Date.UTC(y, m, 0)).getUTCDate(), dj = ms + '-' + String(Math.min(j || 1, fm)).padStart(2, '0');
+      const fini = l.some(x => x.m === ms);
+      if (!fini && (j ? dans(dj) : ms + '-15' <= t1)) ev.push({d: dj, mois: !j, id: a.id, ty: 'mens', nom: 'Hypothèque ' + a.name, det: 'assurance comprise', eur: -(toEur(mt, 'CZK') || 0), org: -mt, cur: 'CZK'});
+      m++; if (m > 12) { m = 1; y++; }
+    }
+  });
+  // Lots qui atteignent les 3 ans
+  const ex = {}; exoLots().filter(x => dans(x.exo) && x.j > 0).forEach(x => { const k = x.exo + '|' + x.r.ticker + '|' + x.jito; ex[k] = ex[k] || {d: x.exo, ty: 'exo', nom: x.r.name, det: '', v: 0}; ex[k].v += x.val; ex[k].det = 'lot de ' + _x3Eur(ex[k].v) + (x.jito ? ' · Jito' : ''); });
+  Object.values(ex).forEach(x => ev.push(x));
+  return ev.sort((a, b) => a.d.slice(0, 7).localeCompare(b.d.slice(0, 7)) || (b.mois ? 1 : 0) - (a.mois ? 1 : 0) || a.d.localeCompare(b.d) || a.nom.localeCompare(b.nom));
+}
+function calSet(k, v) { window[k] = v; renderCalendrier(); }
+function calJourMens(id) {
+  const p = _calPrefs(); p.jour = p.jour || {};
+  const v = prompt('Jour du mois où la mensualité est prélevée (1 à 31).\n\nLaisser vide pour effacer.', p.jour[id] || ''); if (v === null) return;
+  const n = parseInt(v, 10); if (v.trim() !== '' && !(n >= 1 && n <= 31)) { alert('Jour invalide.'); return; }
+  if (v.trim() === '') delete p.jour[id]; else p.jour[id] = n;
+  localStorage.setItem('cal_prefs', JSON.stringify(p)); renderCalendrier();
+}
+function renderCalendrier() {
+  const el = document.getElementById('calendrier'); if (!el) return;
+  const J = window._calJours, T = window._calType, E = calEvents(J), auj = _x3Auj(), S = E.filter(x => T === 'tous' || x.ty === T);
+  const som = f => E.filter(f).reduce((s, x) => s + (x.eur || 0), 0), nb = t => E.filter(x => x.ty === t).length;
+  const ent = som(x => x.eur > 0), sor = som(x => x.eur < 0), pro = E.filter(x => !x.mois)[0];
+  let mois = '';
+  const lignes = S.map(x => {
+    const m = x.d.slice(0, 7), dj = _x3Ecart(auj, x.d); let h = '';
+    if (m !== mois) { mois = m; const t = S.filter(y => y.d.slice(0, 7) === m).reduce((s, y) => s + (y.eur || 0), 0);
+      h = '<tr style="background:var(--bg3)"><td colspan="4" style="padding:8px 10px;font-weight:700;text-transform:capitalize">' + new Date(m + '-15T12:00:00').toLocaleDateString('fr', {month: 'long', year: 'numeric'}) + '</td><td style="padding:8px 10px;text-align:right;font-weight:700;font-family:\'DM Mono\',monospace;white-space:nowrap">' + (Math.round(t) ? _x3Sgn(t) : '') + '</td></tr>'; }
+    return h + '<tr style="border-bottom:1px solid var(--border)"><td style="padding:8px 10px;white-space:nowrap">' + (x.mois ? 'dans le mois' : new Date(x.d + 'T12:00:00').toLocaleDateString('fr', {weekday: 'short', day: '2-digit', month: 'short'})) + '</td>'
+      + '<td style="padding:8px 10px;white-space:nowrap;font-size:12px;color:var(--text2)">' + (x.mois ? '' : dj === 0 ? 'aujourd’hui' : dj === 1 ? 'demain' : 'dans ' + dj + ' j') + '</td>'
+      + '<td style="padding:8px 10px;white-space:nowrap">' + CAL_TYPES[x.ty][0] + ' ' + CAL_TYPES[x.ty][1].replace(/s$/, '').replace('Résultat', 'Résultats').replace('3 an', '3 ans') + '</td>'
+      + '<td style="padding:8px 10px"><strong>' + _infEsc(x.nom) + '</strong>' + (x.det ? ' <span style="font-size:12px;color:var(--text2)">' + _infEsc(x.det) + '</span>' : '')
+      + (x.ty === 'mens' ? ' <button onclick="calJourMens(\'' + _infEsc(x.id) + '\')" title="Choisir le jour du prélèvement" style="padding:1px 7px;background:none;border:1px solid var(--border2);border-radius:4px;color:var(--text2);cursor:pointer;font-size:11px">✏️ jour</button>' : '') + '</td>'
+      + '<td style="padding:8px 10px;text-align:right;white-space:nowrap;font-family:\'DM Mono\',monospace;color:' + (x.eur ? _x3Col(x.eur) : 'var(--text2)') + '">' + (x.eur ? (x.est ? '≈ ' : '') + _x3Sgn(x.eur) : '') + (x.org && x.cur !== 'EUR' ? '<div style="font-size:11px;color:var(--text2)">' + Math.round(x.org).toLocaleString('fr') + ' ' + ({CZK: 'Kč', USD: '$'}[x.cur] || x.cur) + '</div>' : '') + '</td></tr>';
+  }).join('');
+  el.innerHTML = '<h2 style="font-size:18px;font-weight:700;margin:0 0 4px">📅 Calendrier des ' + J + ' prochains jours</h2><p class="section-desc" style="margin-bottom:14px">Coupons, remboursements, dividendes, résultats d’entreprises et mensualités</p>'
+    + _x3Cartes([{l: 'Entrées prévues', v: _x3Sgn(ent), c: '#2f8f63', s: 'coupons, remboursements, dividendes nets'}, {l: 'Mensualités', v: _x3Eur(sor), c: sor < 0 ? '#c94f4f' : 'var(--text)', s: nb('mens') + ' prélèvement' + (nb('mens') > 1 ? 's' : '')},
+        {l: 'Résultats d’entreprises', v: String(nb('res')), s: 'actions que tu détiens'}, {l: 'Prochain événement', v: pro ? _x3Jour(pro.d) : '—', s: pro ? CAL_TYPES[pro.ty][0] + ' ' + _infEsc(pro.nom) : ''}])
+    + '<div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px"><div style="display:flex;gap:6px;flex-wrap:wrap">' + _x3Btn('Tout (' + E.length + ')', T === 'tous', "calSet('_calType','tous')")
+    + Object.keys(CAL_TYPES).filter(t => nb(t) || t === T).map(t => _x3Btn(CAL_TYPES[t][0] + ' ' + CAL_TYPES[t][1] + ' (' + nb(t) + ')', T === t, "calSet('_calType','" + t + "')")).join('') + '</div><div style="display:flex;gap:6px">' + [30, 60, 90].map(n => _x3Btn(n + ' jours', J === n, "calSet('_calJours'," + n + ')')).join('') + '</div></div>'
+    + '<div class="card" style="padding:0;overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th style="text-align:left">Date</th><th style="text-align:left">Dans</th><th style="text-align:left">Type</th><th style="text-align:left">Détail</th><th style="text-align:right">Montant</th></tr></thead><tbody>' + (lignes || '<tr><td colspan="5" style="padding:14px;color:var(--text2)">Aucun événement dans cette sélection.</td></tr>') + '</tbody></table></div>'
+    + '<p style="font-size:11px;color:var(--text2);margin:10px 0 0">Coupons bruts, convertis au taux du jour. Dividendes nets estimés (≈), à la date de détachement : l’argent arrive en général quelques jours ou semaines plus tard. Mensualités reconduites d’après la dernière saisie dans Immobilier. Dates « estimées » à confirmer. Les comptes des enfants ne sont pas inclus.</p>';
 }
 
 window._evoPeriod = window._evoPeriod || 'all';
@@ -7983,7 +8262,7 @@ async function gsLoadDivCal(){
   try {
     const res = await gsRequest('GET', '/values/Dividends_Cal!A:ZZ');
     const r = (res.values || []).find(x => x && x[0] === 'json');
-    if (r) { _gsRawSetItem('div_cal', r.slice(1).join('')); if (_divView === 'proj') renderDivProjections(); if (typeof renderInfos === 'function') renderInfos(); }
+    if (r) { _gsRawSetItem('div_cal', r.slice(1).join('')); if (_divView === 'proj') renderDivProjections(); if (typeof renderInfos === 'function') renderInfos(); if (document.getElementById('calendrier')?.classList.contains('active')) renderCalendrier(); }
   } catch(e) { console.warn('gsLoadDivCal:', e); }
 }
 function _divCal(){ try { return JSON.parse(localStorage.getItem('div_cal') || 'null'); } catch(e) { return null; } }
@@ -14198,6 +14477,7 @@ window.addEventListener('load', () => {
       <button onclick="closeSellLine()" style="background:none;border:none;color:var(--text2);font-size:20px;cursor:pointer">×</button>
     </div>
     <div id="sell_info" style="padding:10px 14px;background:var(--bg3);border-radius:8px;font-size:13px;margin-bottom:18px;color:var(--text2)"></div>
+    <div id="sell_exo" role="status" style="display:none;padding:10px 14px;border:1px solid #d99a2b;border-radius:8px;font-size:13px;line-height:1.45;margin:-6px 0 18px;color:var(--text)"></div>
     <div style="margin-bottom:14px">
       <label style="font-size:11px;font-weight:600;color:var(--text2);text-transform:uppercase;letter-spacing:.5px;display:block;margin-bottom:5px">Quantité à vendre <span id="sl_qty_max" style="color:var(--text2);font-weight:400;text-transform:none"></span></label>
       <input id="sl_qty" type="number" step="any" oninput="slPreview()" style="width:100%;box-sizing:border-box;padding:9px 12px;background:var(--bg3);border:1px solid var(--border2);border-radius:var(--radius-sm);color:var(--text);font-size:13px;outline:none">
@@ -14205,7 +14485,7 @@ window.addEventListener('load', () => {
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px">
       <div>
         <label style="font-size:11px;font-weight:600;color:var(--text2);text-transform:uppercase;letter-spacing:.5px;display:block;margin-bottom:5px">Date de vente</label>
-        <input id="sl_date" type="date" style="width:100%;box-sizing:border-box;padding:9px 12px;background:var(--bg3);border:1px solid var(--border2);border-radius:var(--radius-sm);color:var(--text);font-size:13px;outline:none">
+        <input id="sl_date" type="date" onchange="exoAvisVente()" style="width:100%;box-sizing:border-box;padding:9px 12px;background:var(--bg3);border:1px solid var(--border2);border-radius:var(--radius-sm);color:var(--text);font-size:13px;outline:none">
       </div>
       <div>
         <label style="font-size:11px;font-weight:600;color:var(--text2);text-transform:uppercase;letter-spacing:.5px;display:block;margin-bottom:5px">Devise de vente</label>
