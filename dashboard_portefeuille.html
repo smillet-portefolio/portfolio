@@ -356,6 +356,104 @@
   .holding-eur{font-size:10px;color:var(--text2)}
   .holding-sector{font-size:10px;color:var(--text3);margin-top:2px}
 </style>
+<script>
+// ── Dates affichées : toujours JJ-MM-AAAA ─────────────────────────────────────────────────
+// Les données gardent leur format (AAAA-MM-JJ, tri et calculs) ; seul l'affichage est converti :
+// textes et infobulles de la page, textes des graphiques, messages. Mois seul : MM-AAAA.
+function dFr(s) {
+  s = String(s == null ? '' : s);
+  if (!/\d{4}/.test(s)) return s;
+  if (/^\s*(19|20)\d\d-(0[1-9]|1[0-2])\s*$/.test(s)) return s.replace(/(\d{4})-(\d\d)/, '$2-$1');
+  return s.replace(/(^|[^\w\/.-])((?:19|20)\d\d)-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?![\w\/-])/g, '$1$4-$3-$2')
+          .replace(/(^|[^\w\/.-])(0?[1-9]|[12]\d|3[01])\/(0?[1-9]|1[0-2])\/((?:19|20)\d\d)(?![\w\/-])/g, (x, p, j, m, a) => p + j.padStart(2, '0') + '-' + m.padStart(2, '0') + '-' + a)
+          .replace(/(^|[^\w\/.-])(0[1-9]|1[0-2])\/((?:19|20)\d\d)(?![\w\/-])/g, '$1$2-$3');
+}
+// Filtre de colonne « date » : accepte JJ-MM-AAAA ou JJ/MM/AAAA, même incomplet (et l'ancien AAAA-MM-JJ)
+function dMatch(iso, f) {
+  f = String(f || '').trim().replace(/[\/.]/g, '-'); iso = String(iso || '');
+  return /^\d{4}-/.test(f) ? iso.includes(f) : dFr(iso).includes(f);
+}
+// Champs de saisie : le navigateur impose son format aux champs « date », ils deviennent donc une zone de texte
+// JJ-MM-AAAA (mois : MM-AAAA) avec un bouton 📅. Pour le reste du code rien ne change : champ.value reste
+// en AAAA-MM-JJ, ou vide si la date est incomplète ou impossible.
+const _dVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+function dIso(s, mois) {
+  s = String(s || '').trim().replace(/[\/. ]+/g, '-'); let m, j = 1, a, o;
+  if (mois) { if ((m = s.match(/^(\d{1,2})-?(\d{4})$/))) [, o, a] = m; else if ((m = s.match(/^(\d{4})-(\d\d)$/))) [, a, o] = m; else return ''; }
+  else if ((m = s.match(/^(\d{1,2})-(\d{1,2})-(\d{4})$/) || s.match(/^(\d\d)(\d\d)(\d{4})$/))) [, j, o, a] = m;
+  else if ((m = s.match(/^(\d{4})-(\d\d)-(\d\d)$/))) [, a, o, j] = m; else return '';
+  const d = new Date(Date.UTC(+a, +o - 1, +j));
+  if (+a < 1900 || +a > 2100 || d.getUTCMonth() !== +o - 1 || d.getUTCDate() !== +j) return '';
+  return d.toISOString().slice(0, mois ? 7 : 10);
+}
+function dChamp(el) {
+  if (el._dFr || el.hasAttribute('data-natif')) return;
+  const mois = el.getAttribute('type') === 'month', v0 = _dVal.get.call(el) || el.getAttribute('value') || '';
+  const brut = () => _dVal.get.call(el), mettre = v => _dVal.set.call(el, v), marque = ko => { el.style.outline = ko ? '2px solid #e06c6c' : 'none'; };
+  const emet = n => el.dispatchEvent(new Event(n, { bubbles: true }));
+  el._dFr = { ko: () => !!brut().trim() && !dIso(brut(), mois), mois };
+  el.type = 'text'; el.placeholder = mois ? 'MM-AAAA' : 'JJ-MM-AAAA'; el.inputMode = 'numeric'; el.autocomplete = 'off'; el.maxLength = 10;
+  Object.defineProperty(el, 'value', { configurable: true, get: () => dIso(brut(), mois), set: v => { mettre(dFr(dIso(v, mois))); marque(false); } });
+  el.value = v0;
+  if (!el.style.width && el.parentNode && el.parentNode.nodeType === 1 && /grid/.test(getComputedStyle(el.parentNode).display)) { el.style.width = '100%'; el.style.boxSizing = 'border-box'; }
+  const w = document.createElement('span'), nat = document.createElement('input'), b = document.createElement('button');
+  w.style.cssText = 'position:relative;display:' + (el.style.width === '100%' ? 'block' : 'inline-block');
+  nat.type = mois ? 'month' : 'date'; nat.setAttribute('data-natif', ''); nat.tabIndex = -1; nat.setAttribute('aria-hidden', 'true');
+  nat.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%;opacity:0;pointer-events:none;border:0;padding:0;margin:0';
+  b.type = 'button'; b.textContent = '📅'; b.title = 'Ouvrir le calendrier'; b.setAttribute('aria-label', 'Ouvrir le calendrier'); b.setAttribute('data-cal', '');
+  b.style.cssText = 'position:absolute;right:3px;top:50%;transform:translateY(-50%);background:none;border:none;padding:3px 5px;font-size:13px;line-height:1;cursor:pointer';
+  el.parentNode.insertBefore(w, el); w.append(nat, el, b); el.style.paddingRight = '30px'; el.style.position = 'relative';
+  if (!mois && !el.style.width) el.style.width = '140px';
+  if (nat.type === 'text') b.style.display = 'none';   // navigateur sans calendrier de mois
+  b.onclick = e => { e.preventDefault(); e.stopPropagation(); nat.value = el.value; try { nat.showPicker(); } catch (_) { nat.focus(); nat.click(); } };
+  nat.onchange = e => { e.stopPropagation(); if (nat.value) { el.value = nat.value; emet('input'); emet('change'); } };
+  nat.oninput = e => e.stopPropagation();
+  el.addEventListener('input', e => {
+    marque(false); if (!e.isTrusted || /^delete/.test(e.inputType || '') || el.selectionStart !== brut().length) return;
+    let s = brut().replace(/[\/. ]/g, '-').replace(/-{2,}/g, '-').replace(/[^\d-]/g, '');
+    const iso = dIso(s, mois); if (iso && s.length >= (mois ? 6 : 8)) s = dFr(iso);
+    else if (mois ? /^\d\d$/.test(s) : /^\d\d$|^\d{1,2}-\d\d$/.test(s)) s += '-';
+    if (s !== brut()) mettre(s);
+    if (iso) emet('change');
+  });
+  el.addEventListener('blur', () => {
+    let s = brut().trim(); const c = s.match(/^(\d{1,2}[-\/. ]\d{1,2}|\d{1,2})[-\/. ](\d\d)$/);
+    if (c && (c[1].length > 2) === !mois) s = c[1] + '-20' + c[2];   // 31-12-26 -> 31-12-2026
+    const iso = dIso(s, mois), f = iso ? dFr(iso) : brut(); if (f !== brut()) { mettre(f); emet('input'); emet('change'); }
+    marque(el._dFr.ko());
+  });
+}
+// Date impossible ou incomplète : on n'enregistre pas (sinon le dashboard prendrait la date du jour ou l'ancienne)
+window.addEventListener('click', e => {
+  const b = e.target.closest && e.target.closest('button'); if (!b || b.hasAttribute('data-cal')) return;
+  const fen = x => { while (x && x !== document.body) { if (getComputedStyle(x).position === 'fixed') return x; x = x.parentElement; } return document.body; };
+  if (!/enregistrer|ajouter|cr[ée]er|corriger|confirmer|g[ée]n[ée]rer|transf[ée]rer|vendre|d[ée]p[ôo]t|retrait|💾|✓/i.test(b.textContent) || b.classList.contains('tab')) return;
+  const x = [...document.querySelectorAll('input')].find(i => i._dFr && i._dFr.ko() && i.getClientRects().length && fen(i) === fen(b)); if (!x) return;
+  e.preventDefault(); e.stopImmediatePropagation(); x.style.outline = '2px solid #e06c6c';
+  alert('Date incorrecte : « ' + _dVal.get.call(x) + ' ». Format attendu : ' + x.placeholder + '.'); x.focus();
+}, true);
+(function () {
+  const CH = 'input[type="date"],input[type="month"]';
+  const txt = n => {
+    const p = n.parentNode, k = p && p.nodeName;
+    if (!p || k === 'SCRIPT' || k === 'STYLE' || k === 'TEXTAREA' || (k === 'OPTION' && !p.hasAttribute('value'))) return;
+    const a = n.nodeValue, b = dFr(a); if (a !== b) n.nodeValue = b;
+  };
+  const att = e => { const a = e.getAttribute('title'); if (a) { const b = dFr(a); if (a !== b) e.setAttribute('title', b); } };
+  const all = n => {
+    if (n.nodeType === 3) return txt(n);
+    if (n.nodeType !== 1 || n.nodeName === 'SCRIPT' || n.nodeName === 'STYLE') return;
+    att(n); n.querySelectorAll('[title]').forEach(att);
+    if (n.matches(CH)) dChamp(n); n.querySelectorAll(CH).forEach(dChamp);
+    const w = document.createTreeWalker(n, NodeFilter.SHOW_TEXT); let x; while ((x = w.nextNode())) txt(x);
+  };
+  new MutationObserver(l => l.forEach(m => m.type === 'childList' ? m.addedNodes.forEach(all) : m.type === 'attributes' ? att(m.target) : txt(m.target)))
+    .observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['title'] });
+  const C = window.CanvasRenderingContext2D && CanvasRenderingContext2D.prototype;
+  if (C) { const f = C.fillText; C.fillText = function (s, ...r) { return f.call(this, dFr(s), ...r); }; }
+  ['alert', 'confirm', 'prompt'].forEach(k => { const f = window[k]; window[k] = (m, ...r) => f.call(window, dFr(m), ...r); });
+})();
+</script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script><!-- SheetJS (remplace la lib inline corrompue) -->
 <script>
 /* Bridge: ensure XLSX is accessible from app code */
@@ -902,7 +1000,7 @@
             <td style="padding:3px 8px"><input type="text" placeholder="Type…"          oninput="edFilter('typeInv',this.value)"  style="width:100%;box-sizing:border-box;padding:4px 7px;background:var(--bg);border:1px solid var(--border2);border-radius:4px;color:var(--text);font-size:11px;outline:none"></td>
             <td style="padding:3px 8px"><input type="text" placeholder="Ticker"         oninput="edFilter('ticker',this.value)"   style="width:100%;box-sizing:border-box;padding:4px 7px;background:var(--bg);border:1px solid var(--border2);border-radius:4px;color:var(--text);font-size:11px;outline:none"></td>
             <td style="padding:3px 8px"><input type="text" placeholder="Broker"         oninput="edFilter('broker',this.value)"   style="width:100%;box-sizing:border-box;padding:4px 7px;background:var(--bg);border:1px solid var(--border2);border-radius:4px;color:var(--text);font-size:11px;outline:none"></td>
-            <td style="padding:3px 8px"><input type="text" placeholder="AAAA-MM-JJ"     oninput="edFilter('date',this.value)"     style="width:100%;box-sizing:border-box;padding:4px 7px;background:var(--bg);border:1px solid var(--border2);border-radius:4px;color:var(--text);font-size:11px;outline:none"></td>
+            <td style="padding:3px 8px"><input type="text" placeholder="JJ-MM-AAAA"     oninput="edFilter('date',this.value)"     style="width:100%;box-sizing:border-box;padding:4px 7px;background:var(--bg);border:1px solid var(--border2);border-radius:4px;color:var(--text);font-size:11px;outline:none"></td>
             <td style="padding:3px 8px"><input type="text" placeholder="EUR/USD…"       oninput="edFilter('currency',this.value)" style="width:100%;box-sizing:border-box;padding:4px 7px;background:var(--bg);border:1px solid var(--border2);border-radius:4px;color:var(--text);font-size:11px;outline:none"></td>
             <td style="padding:3px 8px"><input type="text" placeholder="≥ qté"          oninput="edFilter('qty',this.value)"      style="width:100%;box-sizing:border-box;padding:4px 7px;background:var(--bg);border:1px solid var(--border2);border-radius:4px;color:var(--text);font-size:11px;outline:none;text-align:right"></td>
             <td></td>
@@ -1034,13 +1132,13 @@ function reAddMort(id){ const a=REAL_ESTATE.find(x=>x.id===id); const pay=a&&a.m
     onSubmit:v=>{ if(v.pay==null||v.principal==null){ alert('Renseigne la mensualité et la part capital.'); return false; } arr.push({m:v.m||nm,principal:Math.round(v.principal),interest:Math.round(v.pay-v.principal),insur:Math.round(v.insur||0)}); _reSaveList('re_mortgage',id,arr); renderImmo(); } });
 }
 function reEditMort(id,i){ const a=REAL_ESTATE.find(x=>x.id===id); const pay0=a&&a.mortPay?a.mortPay:0; const arr=_reMortList(id); if(!arr[i])return; const cur=arr[i]; const curPay=((+cur.principal||0)+(+cur.interest||0))||pay0;
-  reFormModal({ title:'Modifier la mensualité — '+cur.m,
+  reFormModal({ title:'Modifier la mensualité — '+dFr(cur.m),
     fields:[ {key:'m',label:'Mois',type:'month',value:cur.m}, {key:'pay',label:'Mensualité (Kč)',value:curPay,step:'any'}, {key:'principal',label:'Part capital (Kč)',value:cur.principal,step:'any'}, {key:'insur',label:'Assurance (Kč)',value:(cur.insur||0),step:'any'} ],
     compute:v=>(v.pay!=null&&v.principal!=null)?('Intérêts (mensualité − capital) : <strong style="color:#f0956e">'+_reCZK(Math.round(v.pay-v.principal))+'</strong>'):'',
     submitLabel:'✓ Enregistrer',
     onSubmit:v=>{ if(v.pay==null||v.principal==null){ alert('Renseigne la mensualité et la part capital.'); return false; } arr[i]={m:v.m||cur.m,principal:Math.round(v.principal),interest:Math.round(v.pay-v.principal),insur:Math.round(v.insur||0)}; _reSaveList('re_mortgage',id,arr); renderImmo(); } });
 }
-function reDelMort(id,i){ const arr=_reMortList(id); if(!arr.length)return; const idx=(i==null)?arr.length-1:i; if(!arr[idx])return; if(!confirm('Supprimer la mensualite '+arr[idx].m+' ?'))return; arr.splice(idx,1); _reSaveList('re_mortgage',id,arr); renderImmo(); }
+function reDelMort(id,i){ const arr=_reMortList(id); if(!arr.length)return; const idx=(i==null)?arr.length-1:i; if(!arr[idx])return; if(!confirm('Supprimer la mensualité '+dFr(arr[idx].m)+' ?'))return; arr.splice(idx,1); _reSaveList('re_mortgage',id,arr); renderImmo(); }
 function reAddRent(id){ const a=REAL_ESTATE.find(x=>x.id===id); const arr=_reRentList(id); const nm=_reNextMonth(arr,'2026-06'); const last=arr.length?arr[arr.length-1]:{rev:0,elec:0,fees:0,ins:0};
   reFormModal({ title:'Nouveau mois locatif — '+(a?a.name:id),
     fields:[ {key:'m',label:'Mois',type:'month',value:nm}, {key:'rev',label:'Revenus (Kč)',value:last.rev,step:'any'}, {key:'elec',label:'Électricité (Kč)',value:(last.elec||0),step:'any'}, {key:'fees',label:'Charges mensuelles (Kč)',value:(last.fees||0),step:'any'}, {key:'ins',label:'Assurance (Kč)',value:0,step:'any'} ],
@@ -1049,13 +1147,13 @@ function reAddRent(id){ const a=REAL_ESTATE.find(x=>x.id===id); const arr=_reRen
     onSubmit:v=>{ if(v.rev==null){ alert('Renseigne les revenus.'); return false; } arr.push({m:v.m||nm,rev:Math.round(v.rev)||0,elec:Math.round(v.elec||0)||0,fees:Math.round(v.fees||0)||0,ins:Math.round(v.ins||0)||0}); _reSaveList('re_rental',id,arr); renderImmo(); } });
 }
 function reEditRent(id,i){ const arr=_reRentList(id); if(!arr[i])return; const cur=arr[i];
-  reFormModal({ title:'Modifier le mois — '+cur.m,
+  reFormModal({ title:'Modifier le mois — '+dFr(cur.m),
     fields:[ {key:'m',label:'Mois',type:'month',value:cur.m}, {key:'rev',label:'Revenus (Kč)',value:cur.rev,step:'any'}, {key:'elec',label:'Électricité (Kč)',value:(cur.elec||0),step:'any'}, {key:'fees',label:'Charges mensuelles (Kč)',value:(cur.fees||0),step:'any'}, {key:'ins',label:'Assurance (Kč)',value:(cur.ins||0),step:'any'} ],
     compute:v=>{ const c=(v.elec||0)+(v.fees||0)+(v.ins||0); const n=(v.rev||0)-c; return 'Coûts : <strong style="color:#e06c6c">'+_reCZK(Math.round(c))+'</strong> · Net : <strong style="color:'+(n>=0?'#4caf82':'#e06c6c')+'">'+(n>=0?'+':'')+_reCZK(Math.round(n))+'</strong>'; },
     submitLabel:'✓ Enregistrer',
     onSubmit:v=>{ if(v.rev==null){ alert('Renseigne les revenus.'); return false; } arr[i]={m:v.m||cur.m,rev:Math.round(v.rev)||0,elec:Math.round(v.elec||0)||0,fees:Math.round(v.fees||0)||0,ins:Math.round(v.ins||0)||0}; _reSaveList('re_rental',id,arr); renderImmo(); } });
 }
-function reDelRent(id,i){ const arr=_reRentList(id); if(!arr.length)return; const idx=(i==null)?arr.length-1:i; if(!arr[idx])return; if(!confirm('Supprimer le mois '+arr[idx].m+' ?'))return; arr.splice(idx,1); _reSaveList('re_rental',id,arr); renderImmo(); }
+function reDelRent(id,i){ const arr=_reRentList(id); if(!arr.length)return; const idx=(i==null)?arr.length-1:i; if(!arr[idx])return; if(!confirm('Supprimer le mois '+dFr(arr[idx].m)+' ?'))return; arr.splice(idx,1); _reSaveList('re_rental',id,arr); renderImmo(); }
 function _reFxNow(){ return (typeof FX_RATES!=='undefined' && FX_RATES.CZK) ? FX_RATES.CZK : (1/24.5); } // 1 CZK = X EUR (courant)
 const _reHistE = (czk,a) => czk / a.acq;        // EUR au taux d'acquisition
 const _reNowE  = czk => czk * _reFxNow();       // EUR au taux courant
@@ -1084,13 +1182,13 @@ function reAddRent2(id){ const a=REAL_ESTATE.find(x=>x.id===id); const arr=_reRe
     onSubmit:v=>{ if(v.rev==null){ alert('Renseigne les revenus.'); return false; } arr.push({m:v.m||nm,ins:Math.round(v.ins||0)||0,fees:Math.round(v.fees||0)||0,rev:Math.round(v.rev)||0}); _reSaveList('re_rental2',id,arr); renderImmo(); } });
 }
 function reEditRent2(id,i){ const arr=_reRent2List(id); if(!arr[i])return; const cur=arr[i];
-  reFormModal({ title:'Modifier le mois — '+cur.m,
+  reFormModal({ title:'Modifier le mois — '+dFr(cur.m),
     fields:[ {key:'m',label:'Mois',type:'month',value:cur.m}, {key:'rev',label:'Revenus (Kč)',value:(cur.rev||0),step:'any'}, {key:'fees',label:'Charges mensuelles (Kč)',value:(cur.fees||0),step:'any'}, {key:'ins',label:'Assurance (Kč)',value:(cur.ins||0),step:'any'} ],
     compute:v=>{ const c=(v.fees||0)+(v.ins||0); const n=(v.rev||0)-c; return 'Coûts : <strong style="color:#e06c6c">'+_reCZK(Math.round(c))+'</strong> · Net : <strong style="color:'+(n>=0?'#4caf82':'#e06c6c')+'">'+(n>=0?'+':'')+_reCZK(Math.round(n))+'</strong>'; },
     submitLabel:'✓ Enregistrer',
     onSubmit:v=>{ if(v.rev==null){ alert('Renseigne les revenus.'); return false; } arr[i]={m:v.m||cur.m,ins:Math.round(v.ins||0)||0,fees:Math.round(v.fees||0)||0,rev:Math.round(v.rev)||0}; _reSaveList('re_rental2',id,arr); renderImmo(); } });
 }
-function reDelRent2(id,i){ const arr=_reRent2List(id); if(!arr.length)return; const idx=(i==null)?arr.length-1:i; if(!arr[idx])return; if(!confirm('Supprimer le mois '+arr[idx].m+' ?'))return; arr.splice(idx,1); _reSaveList('re_rental2',id,arr); renderImmo(); }
+function reDelRent2(id,i){ const arr=_reRent2List(id); if(!arr.length)return; const idx=(i==null)?arr.length-1:i; if(!arr[idx])return; if(!confirm('Supprimer le mois '+dFr(arr[idx].m)+' ?'))return; arr.splice(idx,1); _reSaveList('re_rental2',id,arr); renderImmo(); }
 function _reRent2Table(a){
   const arr=_reRent2List(a.id);
   const ti=arr.reduce((s,x)=>s+(+x.ins||0),0), tf=arr.reduce((s,x)=>s+(+x.fees||0),0), tr=arr.reduce((s,x)=>s+(+x.rev||0),0);
@@ -1112,15 +1210,15 @@ function _reRent3Cost(id){ return _reRent3List(id).reduce((s,x)=>s+(+x.fees||0),
 // Une ligne Tisno = { d: 'JJ/MM/AAAA', rev: revenu brut (EUR), fees: charges (EUR), label } ; revenu net = rev - fees (calculé)
 function reAddRent3(id){ const a=REAL_ESTATE.find(x=>x.id===id); const arr=_reRent3List(id);
   reFormModal({ title:'Nouvelle ligne locative — '+(a?a.name:id),
-    fields:[ {key:'d',label:'Date (JJ/MM/AAAA)',type:'text',value:'',placeholder:'ex: 31/12/2025'}, {key:'rev',label:'Revenu brut (EUR)',value:0,step:'any'}, {key:'fees',label:'Charges (EUR)',value:0,step:'any'}, {key:'label',label:'Description',type:'text',value:'',placeholder:'ex: Revenus locatifs 2025',full:true} ],
+    fields:[ {key:'d',label:'Date (JJ-MM-AAAA)',type:'text',value:'',placeholder:'ex: 31-12-2025'}, {key:'rev',label:'Revenu brut (EUR)',value:0,step:'any'}, {key:'fees',label:'Charges (EUR)',value:0,step:'any'}, {key:'label',label:'Description',type:'text',value:'',placeholder:'ex: Revenus locatifs 2025',full:true} ],
     submitLabel:'✓ Ajouter la ligne',
-    onSubmit:v=>{ arr.push({d:(v.d||''),rev:Math.round(v.rev||0)||0,fees:Math.round(v.fees||0)||0,label:(v.label||'')}); _reSaveList('re_rental3',id,arr); renderImmo(); } });
+    onSubmit:v=>{ arr.push({d:(v.d||'').trim().replace(/[-.]/g,'/'),rev:Math.round(v.rev||0)||0,fees:Math.round(v.fees||0)||0,label:(v.label||'')}); _reSaveList('re_rental3',id,arr); renderImmo(); } });
 }
 function reEditRent3(id,i){ const arr=_reRent3List(id); if(!arr[i])return; const cur=arr[i];
   reFormModal({ title:'Modifier la ligne — '+(cur.d||''),
-    fields:[ {key:'d',label:'Date (JJ/MM/AAAA)',type:'text',value:cur.d}, {key:'rev',label:'Revenu brut (EUR)',value:cur.rev,step:'any'}, {key:'fees',label:'Charges (EUR)',value:(+cur.fees||0),step:'any'}, {key:'label',label:'Description',type:'text',value:cur.label,full:true} ],
+    fields:[ {key:'d',label:'Date (JJ-MM-AAAA)',type:'text',value:dFr(cur.d)}, {key:'rev',label:'Revenu brut (EUR)',value:cur.rev,step:'any'}, {key:'fees',label:'Charges (EUR)',value:(+cur.fees||0),step:'any'}, {key:'label',label:'Description',type:'text',value:cur.label,full:true} ],
     submitLabel:'✓ Enregistrer',
-    onSubmit:v=>{ arr[i]={d:(v.d||''),rev:Math.round(v.rev||0)||0,fees:Math.round(v.fees||0)||0,label:(v.label||'')}; _reSaveList('re_rental3',id,arr); renderImmo(); } });
+    onSubmit:v=>{ arr[i]={d:(v.d||'').trim().replace(/[-.]/g,'/'),rev:Math.round(v.rev||0)||0,fees:Math.round(v.fees||0)||0,label:(v.label||'')}; _reSaveList('re_rental3',id,arr); renderImmo(); } });
 }
 // ── Coûts supplémentaires ajoutés au « Coût total » d'un bien (ex. climatisation, travaux) ──
 // Stockés dans re_cost_extra = { id: [{label, amt, d}] } (montant dans la devise du bien) ; synchronisés avec le Sheet.
@@ -1149,7 +1247,7 @@ function reAddCost(id,i){ const a=REAL_ESTATE.find(x=>x.id===id); const arr=_reC
       {key:'amt',label:'Montant',value:oAmt,step:'any'},
       {key:'cur',label:'Devise',type:'select',value:oCur,options:[['CZK','Kč (CZK)'],['EUR','€ (EUR)']]},
       {key:'fx',label:cur?'Taux CZK/€ (enregistré)':'Taux CZK/€ (actuel)',value:fx,step:'any'},
-      {key:'d',label:'Date (optionnel)',type:'text',value:cur?(cur.d||''):'',placeholder:'ex: 03/2026'} ],
+      {key:'d',label:'Date (optionnel)',type:'text',value:cur?dFr(cur.d||''):'',placeholder:'ex: 03-2026'} ],
     compute:v=>{ const c=conv(v); if(c==null) return ''; const other=pCur==='EUR'?'CZK':'EUR', oth=other==='EUR'? (v.cur==='EUR'?+v.amt:(+v.amt)/(+v.fx)) : (v.cur==='CZK'?+v.amt:(+v.amt)*(+v.fx));
       return 'Ajouté au coût total : <strong>'+fmt(c,pCur)+'</strong> <span style="color:var(--text2)">('+fmt(oth,other)+')</span>'+(v.cur!==pCur?' · conversion au taux de '+(+v.fx)+' CZK/€':''); },
     submitLabel:cur?'✓ Enregistrer':'✓ Ajouter le coût',
@@ -2484,7 +2582,7 @@ function renderDashboard() {
         const pct  = prev.act_total > 0 ? (gain / prev.act_total * 100) : null;
         set('db_kpi_journ', fmtP(pct), colPnl(pct));
         set('db_journ_val', `${gain >= 0 ? '+' : ''}${fmtE(gain)}`, colPnl(gain));
-        const fd = d => { const q = String(d).split('-'); return q.length === 3 ? (q[2] + '/' + q[1]) : d; };
+        const fd = d => { const q = String(d).split('-'); return q.length === 3 ? (q[2] + '-' + q[1] + '-' + q[0]) : d; };
         if (dl) dl.textContent = `${fd(prev.date)} → ${fd(last.date)} · hors dépôts`;
       } else {
         set('db_kpi_journ', '—'); set('db_journ_val', '—');
@@ -4380,7 +4478,7 @@ function buildPosTable(rebuild) {
     if (f.typeInv  && !_noacc(r.typeInv).includes(f.typeInv))         return false;
     if (f.ticker   && !_noacc(r.ticker).includes(f.ticker))           return false;
     if (f.broker   && !_noacc(r.broker).includes(f.broker))           return false;
-    if (f.date     && !r.date?.includes(f.date))                      return false;
+    if (f.date     && !dMatch(r.date, f.date))                      return false;
     if (f.currency && !_noacc(r.currency).includes(f.currency))       return false;
     if (f.qty      && r.qty < parseFloat(f.qty))                      return false;
     if (f.costEur  && r.costEur < parseFloat(f.costEur))              return false;
@@ -5603,8 +5701,8 @@ function renderClosedPositions() {
     (!cf.ticker || (p.ticker||'').toLowerCase().includes(cf.ticker)) &&
     (!cf.isin || _closedIsin(p).toLowerCase().includes(cf.isin)) &&
     (!cf.broker || (p.broker||'').toLowerCase().includes(cf.broker)) &&
-    (!cf.dateAchat || (p.dateAchat||'').toLowerCase().includes(cf.dateAchat)) &&
-    (!cf.dateSell || (p.dateSell||'').toLowerCase().includes(cf.dateSell)) &&
+    (!cf.dateAchat || dMatch(p.dateAchat, cf.dateAchat)) &&
+    (!cf.dateSell || dMatch(p.dateSell, cf.dateSell)) &&
     (!cf.qty || (p.qty != null && p.qty >= _num(cf.qty))) &&
     (!cf.costEur || (p.costEur != null && p.costEur >= _num(cf.costEur))) &&
     (!cf.saleEur || (p.saleEur != null && p.saleEur >= _num(cf.saleEur))) &&
@@ -6754,7 +6852,7 @@ function renderControle() {
   const n = (v, t) => (v === '' || v == null) ? '—' : Number(v).toLocaleString('fr-FR', { minimumFractionDigits: ['Cash', 'Dividende', 'Dépôt', 'Retrait'].includes(t) ? 2 : 0, maximumFractionDigits: ['Achat', 'Vente'].includes(t) ? 8 : 4 });
   const R = 'text-align:right;font-family:\'DM Mono\',monospace;white-space:nowrap';
   h += '<div class="card" style="overflow-x:auto"><table style="width:100%;border-collapse:collapse"><thead><tr><th>Statut</th><th>Action</th><th>Courtier</th><th>Type</th><th>Titre</th><th>Date</th><th style="text-align:right">Dashboard</th><th style="text-align:right">Relevé</th><th style="text-align:right">Écart</th><th>Devise</th><th>Détail</th></tr></thead><tbody>'
-    + (show.length ? show.map(r => '<tr style="border-bottom:1px solid var(--border)"><td style="padding:7px 10px;white-space:nowrap;font-weight:600;color:' + col(r) + '">' + e(isDone(r) ? 'TRAITÉ' : r[2]) + '</td><td style="padding:5px 8px;white-space:nowrap">' + _ctlButtons(r, all.indexOf(r), isIgn(r), isDone(r)) + '</td><td style="padding:7px 10px;white-space:nowrap">' + e(r[0]) + '</td><td style="padding:7px 10px">' + e(r[1]) + '</td><td style="padding:7px 10px"><b>' + e(r[3] || '—') + '</b> <span style="color:var(--text2);font-size:12px">' + e(r[4]) + '</span></td><td style="padding:7px 10px;white-space:nowrap">' + e(String(r[6] || '').split('-').reverse().join('/')) + '</td><td style="padding:7px 10px;' + R + '">' + n(r[7], r[1]) + '</td><td style="padding:7px 10px;' + R + '">' + n(r[8], r[1]) + '</td><td style="padding:7px 10px;' + R + '">' + n(r[9], r[1]) + '</td><td style="padding:7px 10px">' + e(r[10]) + '</td><td style="padding:7px 10px;font-size:12px;color:var(--text2)">' + e(r[11]) + '</td></tr>').join('')
+    + (show.length ? show.map(r => '<tr style="border-bottom:1px solid var(--border)"><td style="padding:7px 10px;white-space:nowrap;font-weight:600;color:' + col(r) + '">' + e(isDone(r) ? 'TRAITÉ' : r[2]) + '</td><td style="padding:5px 8px;white-space:nowrap">' + _ctlButtons(r, all.indexOf(r), isIgn(r), isDone(r)) + '</td><td style="padding:7px 10px;white-space:nowrap">' + e(r[0]) + '</td><td style="padding:7px 10px">' + e(r[1]) + '</td><td style="padding:7px 10px"><b>' + e(r[3] || '—') + '</b> <span style="color:var(--text2);font-size:12px">' + e(r[4]) + '</span></td><td style="padding:7px 10px;white-space:nowrap">' + e(String(r[6] || '').split('-').reverse().join('/')) + '</td><td style="padding:7px 10px;' + R + '">' + n(r[7], r[1]) + '</td><td style="padding:7px 10px;' + R + '">' + n(r[8], r[1]) + '</td><td style="padding:7px 10px;' + R + '">' + n(r[9], r[1]) + '</td><td style="padding:7px 10px">' + e(r[10]) + '</td><td style="padding:7px 10px;font-size:12px;color:var(--text2)">' + e(_infDates(r[11], r[6])) + '</td></tr>').join('')
       : '<tr><td colspan="11" style="padding:14px;color:var(--text2)">' + (_ctlBad ? 'Aucun écart dans cette sélection.' : 'Aucune ligne dans cette sélection.') + '</td></tr>') + '</tbody></table></div>';
   el.innerHTML = h;
 }
@@ -6825,9 +6923,20 @@ function infAgenda(N) {
   return ((N && N.agenda) || []).filter(a => { const x = String(a.text||'').toLowerCase(); return !(pub.test(x) && co.some(w => x.includes(w))); })
     .map(a => Object.assign({}, a, {iso: iso(a.date)})).sort((a, b) => (a.iso || '9999').localeCompare(b.iso || '9999'));
 }
+// Dates des actualités écrites « 31/12 » : ajoute l'année (la plus proche du résumé). Dans une phrase, seulement
+// après « le », « du », « au »… et pour une date récente, pour ne jamais inventer une année (« le 11/02 l'an dernier » reste tel quel).
+function _infDates(s, ref) {
+  ref = new Date(ref || Date.now()); s = String(s == null ? '' : s);
+  const an = (j, m) => { const c = [-1, 0, 1].map(k => new Date(ref.getFullYear() + k, +m - 1, +j, 12)).sort((a, b) => Math.abs(a - ref) - Math.abs(b - ref))[0]; return c.getMonth() === +m - 1 ? c : null; };
+  const f = (j, m, d) => j.padStart(2, '0') + '-' + m + '-' + d.getFullYear();
+  const seul = s.match(/^\s*(\d{1,2})\/(0[1-9]|1[0-2])\s*$/);
+  if (seul) { const d = an(seul[1], seul[2]); return d ? f(seul[1], seul[2], d) : s; }
+  return s.replace(/(^|[^\wÀ-ÿ])(le|du|au|dès le|et|des) (\d{1,2})\/(0[1-9]|1[0-2])(?![\d\/])(?!\s*(?:de )?(?:l['’]an(?:née)? (?:dernier|passé|dernière)|dernier|20\d\d))/gi, (x, p, a, j, m) => {
+    const d = an(j, m), e = d ? (d - ref) / 864e5 : 999; return e > -120 && e < 60 ? p + a + ' ' + f(j, m, d) : x; });
+}
 function agendaCarte(l, style) {
   return !l.length ? '' : '<div class="card" style="padding:14px 16px;' + style + '"><p style="font-size:13px;font-weight:700;color:var(--text2);text-transform:uppercase;letter-spacing:.3px;margin:0 0 8px">📅 Autres événements à venir</p>'
-    + l.map(a => '<div style="font-size:12.5px;margin:3px 0"><strong>' + _infEsc(a.date) + '</strong> — ' + _infEsc(a.text) + '</div>').join('') + '</div>';
+    + l.map(a => '<div style="font-size:12.5px;margin:3px 0"><strong>' + _infEsc(a.iso || _infDates(a.date)) + '</strong> — ' + _infEsc(a.text) + '</div>').join('') + '</div>';
 }
 function renderInfosInto(el, scope) {
   if (!el) return;
@@ -6853,7 +6962,8 @@ function renderInfosInto(el, scope) {
     N.summary = N.summary_kids || '';
     N.agenda = (N.agenda||[]).filter(a => { const t = String(a.text||'').toLowerCase(); return /\b(fed|bce|ecb)\b/.test(t) || names.some(n => n && t.includes(n.split(' ')[0])); });
   }
-  const gen = N.generated_at ? new Date(N.generated_at).toLocaleString('fr', {weekday:'long', day:'2-digit', month:'long', year:'numeric', hour:'2-digit', minute:'2-digit'}) : '—';
+  const gen = N.generated_at ? new Date(N.generated_at).toLocaleString('fr', {weekday:'long', day:'2-digit', month:'2-digit', year:'numeric', hour:'2-digit', minute:'2-digit'}) : '—';
+  const infD = s => _infDates(s, N.generated_at);
   const ICON = {pos:'🟢', neg:'🔴', neu:'⚪'};
   const COL  = {pos:'#4caf82', neg:'#e06c6c', neu:'var(--text2)'};
   const tone = s => { const p = (s.items||[]).filter(i => i.sentiment==='pos').length, n = (s.items||[]).filter(i => i.sentiment==='neg').length; return !(s.items||[]).length ? 'none' : (p>n?'pos':(n>p?'neg':'neu')); };
@@ -6876,9 +6986,9 @@ function renderInfosInto(el, scope) {
     const t = tone(s), items = s.items || [];
     const owner = (s.owner||[]).map(o => '<span style="font-size:10px;border:1px solid var(--border2);border-radius:10px;padding:1px 7px;margin-left:4px;color:var(--text2)">'+_infEsc(o)+'</span>').join('');
     const body = items.length ? '<ul style="margin:8px 0 0;padding-left:0;list-style:none">' + items.map(i =>
-        '<li style="margin:0 0 7px;font-size:12.5px;line-height:1.45"><span>'+(ICON[i.sentiment]||'⚪')+'</span> '+_infEsc(i.text)
+        '<li style="margin:0 0 7px;font-size:12.5px;line-height:1.45"><span>'+(ICON[i.sentiment]||'⚪')+'</span> '+_infEsc(infD(i.text))
         + (i.url ? ' <a href="'+_infEsc(i.url)+'" target="_blank" rel="noopener" style="font-size:11px;color:var(--blue)">'+_infEsc(i.source||'source')+'</a>' : (i.source ? ' <span style="font-size:11px;color:var(--text2)">('+_infEsc(i.source)+')</span>' : ''))
-        + (i.date ? ' <span style="font-size:10px;color:var(--text2)">'+_infEsc(i.date)+'</span>' : '') + '</li>').join('') + '</ul>'
+        + (i.date ? ' <span style="font-size:10px;color:var(--text2)">'+_infEsc(infD(i.date))+'</span>' : '') + '</li>').join('') + '</ul>'
       : '<div style="margin-top:8px;font-size:12px;color:var(--text2)"></div>';
     return '<div class="card" style="padding:14px 16px;border-left:4px solid '+(t==='none'?'var(--border2)':COL[t])+'">'
       + '<div style="display:flex;align-items:center;flex-wrap:wrap;gap:4px"><strong style="font-size:14px">'+_infEsc(s.name)+'</strong>'
@@ -6889,18 +6999,18 @@ function renderInfosInto(el, scope) {
   const _act = stocks.filter(s => s.kind !== 'crypto'), _cry = stocks.filter(s => s.kind === 'crypto');
   // 🌍 Marchés & ETF : une carte par thème de marché (ETF regroupés), avec cours / perf de chaque ETF
   const ownerTags = o => (o||[]).map(x => '<span style="font-size:10px;border:1px solid var(--border2);border-radius:10px;padding:1px 6px;margin-left:3px;color:var(--text2)">'+_infEsc(x)+'</span>').join('');
-  const itemLi = i => '<li style="margin:0 0 7px;font-size:12.5px;line-height:1.45"><span>'+(ICON[i.sentiment]||'⚪')+'</span> '+_infEsc(i.text)
+  const itemLi = i => '<li style="margin:0 0 7px;font-size:12.5px;line-height:1.45"><span>'+(ICON[i.sentiment]||'⚪')+'</span> '+_infEsc(infD(i.text))
       + (i.url ? ' <a href="'+_infEsc(i.url)+'" target="_blank" rel="noopener" style="font-size:11px;color:var(--blue)">'+_infEsc(i.source||'source')+'</a>' : (i.source ? ' <span style="font-size:11px;color:var(--text2)">('+_infEsc(i.source)+')</span>' : ''))
-      + (i.date ? ' <span style="font-size:10px;color:var(--text2)">'+_infEsc(i.date)+'</span>' : '') + '</li>';
+      + (i.date ? ' <span style="font-size:10px;color:var(--text2)">'+_infEsc(infD(i.date))+'</span>' : '') + '</li>';
   const themeCard = th => {
     const t = tone(th), items = th.items || [], ev = th.fund_events || [];
     const etfs = (th.etfs||[]).map(e => '<div style="display:flex;align-items:baseline;flex-wrap:wrap;gap:4px;font-size:12px;padding:3px 0;border-bottom:1px dashed var(--border2)">'
         + '<span>'+_infEsc(e.name)+'</span><span style="font-size:10.5px;color:var(--text2);margin-left:4px">'+_infEsc(e.ticker||'')+'</span>'+ownerTags(e.owner)+quote(e)+'</div>').join('');
     const body = (items.length ? '<ul style="margin:10px 0 0;padding-left:0;list-style:none">'+items.map(itemLi).join('')+'</ul>' : '')
       + (ev.length ? '<div style="margin-top:6px;font-size:12px"><strong style="font-size:11px;color:var(--text2);text-transform:uppercase">Événements fonds</strong>'
-          + ev.map(x => '<div style="margin-top:4px">📌 <strong>'+_infEsc(x.etf)+'</strong> — '+_infEsc(x.text)
+          + ev.map(x => '<div style="margin-top:4px">📌 <strong>'+_infEsc(x.etf)+'</strong> — '+_infEsc(infD(x.text))
             + (x.url ? ' <a href="'+_infEsc(x.url)+'" target="_blank" rel="noopener" style="font-size:11px;color:var(--blue)">'+_infEsc(x.source||'source')+'</a>' : '')
-            + (x.date ? ' <span style="font-size:10px;color:var(--text2)">'+_infEsc(x.date)+'</span>' : '')+'</div>').join('') + '</div>' : '');
+            + (x.date ? ' <span style="font-size:10px;color:var(--text2)">'+_infEsc(infD(x.date))+'</span>' : '')+'</div>').join('') + '</div>' : '');
     return '<div class="card" style="padding:14px 16px;border-left:4px solid '+(t==='none'?'var(--border2)':COL[t])+'">'
       + '<strong style="font-size:14px">'+_infEsc(th.label)+'</strong><div style="margin-top:6px">'+etfs+'</div>'+body+'</div>';
   };
@@ -6913,7 +7023,7 @@ function renderInfosInto(el, scope) {
   const DC = (typeof _divCal === 'function') ? _divCal() : null;
   const today = new Date(); today.setHours(0,0,0,0);
   const td = today.toISOString().slice(0,10);
-  const fD = s => s ? new Date(s + 'T00:00:00').toLocaleDateString('fr', {weekday:'short', day:'2-digit', month:'short', year:'numeric'}) : '—';
+  const fD = s => s ? new Date(s + 'T00:00:00').toLocaleDateString('fr', {weekday:'short', day:'2-digit', month:'2-digit', year:'numeric'}) : '—';
   const pubRows = N.stocks.filter(s => s.kind !== 'crypto').map(s => pubDates(s, DC)).sort((a, b) => (a.next ? a.next.d : '9999').localeCompare(b.next ? b.next.d : '9999'));
   const pubTable = scope === 'kids' && pubRows.length ? '<div class="card" style="padding:14px 16px;margin-top:16px"><p style="font-size:13px;font-weight:700;color:var(--text2);text-transform:uppercase;letter-spacing:.3px;margin:0 0 8px">📅 Prochaines publications des actions détenues</p>'
     + '<div style="overflow-x:auto"><table><thead><tr><th>Titre</th><th>Prochaine publication</th><th>Dans</th><th>Statut</th><th>Dernière publication</th></tr></thead><tbody>'
@@ -6927,7 +7037,7 @@ function renderInfosInto(el, scope) {
   const agenda = pubTable + (scope === 'kids' ? agendaCarte(N.agenda || [], 'margin-top:16px') : '');   // onglet Infos : voir l'onglet Calendrier
   el.innerHTML = head
     + '<p class="section-desc" style="margin-bottom:16px">Actualités des <strong>dernières 48 h</strong> (presse économique française et internationale) — mise à jour du lundi au vendredi à 7h00 et 18h30 — résumé du <strong>'+_infEsc(gen)+'</strong>. Une action sans info reste vide. 🟢 positif · 🔴 négatif · ⚪ neutre. Synthèse indicative, pas un conseil en investissement.</p>'
-    + (N.summary ? '<div class="card" style="padding:14px 16px;margin-bottom:16px;font-size:13px;line-height:1.5">'+_infEsc(N.summary)+'</div>' : '')
+    + (N.summary ? '<div class="card" style="padding:14px 16px;margin-bottom:16px;font-size:13px;line-height:1.5">'+_infEsc(infD(N.summary))+'</div>' : '')
     + cards + agenda;
 }
 
@@ -7063,7 +7173,7 @@ async function gsLoadPrices() {
       setTimeout(() => renderActEtf(), 200);
     }
 
-    const now = new Date().toLocaleString('fr', {day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+    const now = new Date().toLocaleString('fr', {day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'});
     if (status) {
       if (unmatched.length === 0) {
         status.innerHTML = `<span style="color:#4caf82">✅ ${matched}/${portfolioTickers.length} prix chargés depuis GSheets — ${now}</span>`;
@@ -7824,7 +7934,7 @@ const _x3Eur = n => (n == null || isNaN(n)) ? '—' : Math.round(n).toLocaleStri
 const _x3Sgn = n => (n == null || isNaN(n)) ? '—' : (n >= 0 ? '+' : '') + Math.round(n).toLocaleString('fr') + ' €';
 const _x3Pct = v => v == null ? '—' : (v >= 0 ? '+' : '') + (v * 100).toFixed(1).replace('.', ',') + ' %';
 const _x3Col = v => v == null ? 'var(--text2)' : (v >= 0 ? '#2f8f63' : '#c94f4f');
-const _x3Jour = s => new Date(s + 'T12:00:00').toLocaleDateString('fr', {day: '2-digit', month: 'short', year: 'numeric'});
+const _x3Jour = s => new Date(s + 'T12:00:00').toLocaleDateString('fr', {day: '2-digit', month: '2-digit', year: 'numeric'});
 const _x3Plus = (s, n) => { const d = new Date(s + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 const _x3Ecart = (a, b) => Math.round((new Date(b + 'T12:00:00Z') - new Date(a + 'T12:00:00Z')) / 864e5);
 const _x3Auj = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
@@ -8067,7 +8177,7 @@ function renderCalendrier() {
     const m = x.d.slice(0, 7), dj = _x3Ecart(auj, x.d); let h = '';
     if (m !== mois) { mois = m; const t = S.filter(y => y.d.slice(0, 7) === m).reduce((s, y) => s + (y.eur || 0), 0);
       h = '<tr style="background:var(--bg3)"><td colspan="5" style="padding:8px 10px;font-weight:700;text-transform:capitalize">' + new Date(m + '-15T12:00:00').toLocaleDateString('fr', {month: 'long', year: 'numeric'}) + '</td><td style="padding:8px 10px;text-align:right;font-weight:700;font-family:\'DM Mono\',monospace;white-space:nowrap">' + (Math.round(t) ? _x3Sgn(t) : '') + '</td></tr>'; }
-    return h + '<tr style="border-bottom:1px solid var(--border)"><td style="padding:8px 10px;white-space:nowrap">' + (x.mois ? 'dans le mois' : new Date(x.d + 'T12:00:00').toLocaleDateString('fr', {weekday: 'short', day: '2-digit', month: 'short'})) + '</td>'
+    return h + '<tr style="border-bottom:1px solid var(--border)"><td style="padding:8px 10px;white-space:nowrap">' + (x.mois ? 'dans le mois' : new Date(x.d + 'T12:00:00').toLocaleDateString('fr', {weekday: 'short', day: '2-digit', month: '2-digit', year: 'numeric'})) + '</td>'
       + '<td style="padding:8px 10px;white-space:nowrap;font-size:12px;color:var(--text2)">' + (x.mois ? '' : dj === 0 ? 'aujourd’hui' : dj === 1 ? 'demain' : 'dans ' + dj + ' j') + '</td>'
       + '<td style="padding:8px 10px;white-space:nowrap">' + CAL_TYPES[x.ty][0] + ' ' + CAL_TYPES[x.ty][1].replace(/s$/, '').replace('Résultat', 'Résultats').replace('3 an', '3 ans') + '</td>'
       + '<td style="padding:8px 10px"><strong>' + _infEsc(x.nom) + '</strong>' + (x.tk ? ' <span style="font-size:11px;color:var(--text2)">' + _infEsc(x.tk) + '</span>' : '') + (x.det ? ' <span style="font-size:12px;color:var(--text2)">' + _infEsc(x.det) + '</span>' : '')
@@ -11250,8 +11360,8 @@ function renderObligCharts(data) {
             <td style="padding:3px 8px"><input type="text" placeholder="Ticker..." oninput="closedFilter('ticker',this.value)" style="width:100%;box-sizing:border-box;padding:4px 8px;background:var(--bg);border:1px solid var(--border2);border-radius:4px;color:var(--text);font-size:11px;outline:none"></td>
             <td style="padding:3px 8px"><input type="text" placeholder="ISIN..." oninput="closedFilter('isin',this.value)" style="width:100%;box-sizing:border-box;padding:4px 8px;background:var(--bg);border:1px solid var(--border2);border-radius:4px;color:var(--text);font-size:11px;outline:none"></td>
             <td style="padding:3px 8px"><input type="text" placeholder="Broker..." oninput="closedFilter('broker',this.value)" style="width:100%;box-sizing:border-box;padding:4px 8px;background:var(--bg);border:1px solid var(--border2);border-radius:4px;color:var(--text);font-size:11px;outline:none"></td>
-            <td style="padding:3px 8px"><input type="text" placeholder="AAAA-MM-JJ" oninput="closedFilter('dateAchat',this.value)" style="width:100%;box-sizing:border-box;padding:4px 8px;background:var(--bg);border:1px solid var(--border2);border-radius:4px;color:var(--text);font-size:11px;outline:none"></td>
-            <td style="padding:3px 8px"><input type="text" placeholder="AAAA-MM-JJ" oninput="closedFilter('dateSell',this.value)" style="width:100%;box-sizing:border-box;padding:4px 8px;background:var(--bg);border:1px solid var(--border2);border-radius:4px;color:var(--text);font-size:11px;outline:none"></td>
+            <td style="padding:3px 8px"><input type="text" placeholder="JJ-MM-AAAA" oninput="closedFilter('dateAchat',this.value)" style="width:100%;box-sizing:border-box;padding:4px 8px;background:var(--bg);border:1px solid var(--border2);border-radius:4px;color:var(--text);font-size:11px;outline:none"></td>
+            <td style="padding:3px 8px"><input type="text" placeholder="JJ-MM-AAAA" oninput="closedFilter('dateSell',this.value)" style="width:100%;box-sizing:border-box;padding:4px 8px;background:var(--bg);border:1px solid var(--border2);border-radius:4px;color:var(--text);font-size:11px;outline:none"></td>
             <td style="padding:3px 8px"><input type="text" placeholder="≥ qté" oninput="closedFilter('qty',this.value)" style="width:100%;box-sizing:border-box;padding:4px 8px;background:var(--bg);border:1px solid var(--border2);border-radius:4px;color:var(--text);font-size:11px;outline:none;text-align:right"></td>
             <td></td>
             <td></td>
@@ -11723,12 +11833,12 @@ function _cashHistRender(allDeposits, keepFilters) {
   if (fr && !keepFilters) {
     const inp = 'width:100%;box-sizing:border-box;padding:3px 6px;background:var(--bg);border:1px solid var(--border2);border-radius:4px;color:var(--text);font-size:10px;outline:none';
     const fi = (c, ph, al) => `<td style="padding:2px 6px"><input type="text" placeholder="${ph}" value="${(_cashHistFilter[c] || '').replace(/"/g, '&quot;')}" oninput="cashHistFilter('${c}',this.value)" style="${inp}${al ? ';text-align:right' : ''}"></td>`;
-    fr.innerHTML = fi('date', 'AAAA-MM-JJ') + fi('broker', 'Broker…') + fi('type', 'dépôt / retrait') + fi('amount', '≥ montant', 1) + fi('eur', '≥ €', 1) + fi('currency', 'EUR/CZK…') + '<td></td>';
+    fr.innerHTML = fi('date', 'JJ-MM-AAAA') + fi('broker', 'Broker…') + fi('type', 'dépôt / retrait') + fi('amount', '≥ montant', 1) + fi('eur', '≥ €', 1) + fi('currency', 'EUR/CZK…') + '<td></td>';
   }
   // Filtres
   const F = _cashHistFilter, num = s => parseFloat(String(s).replace(',', '.'));
   let rows = allDeposits.filter(d => {
-    if (F.date && !String(d.date || '').includes(F.date)) return false;
+    if (F.date && !dMatch(d.date, F.date)) return false;
     if (F.broker && !String(d.broker || '').toLowerCase().includes(F.broker)) return false;
     if (F.type && !String(d.type || '').toLowerCase().includes(F.type)) return false;
     if (F.currency && !String(d.currency || '').toLowerCase().includes(F.currency)) return false;
@@ -13039,7 +13149,7 @@ function renderActions() {
       <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:10px">
         <div>
           <div style="font-size:15px;font-weight:700">${flag} ${r.name}</div>
-          <div style="font-size:10px;font-family:'DM Mono',monospace;color:var(--text2);margin-top:2px">${r.ticker} &nbsp;·&nbsp; ${r.qty.toLocaleString('fr',{maximumFractionDigits:8})} titres &nbsp;·&nbsp; dernier achat ${lastDate}</div>
+          <div style="font-size:10px;font-family:'DM Mono',monospace;color:var(--text2);margin-top:2px">${r.ticker} &nbsp;·&nbsp; ${r.qty.toLocaleString('fr',{maximumFractionDigits:8})} titres &nbsp;·&nbsp; dernier achat ${dFr(lastDate)}</div>
           <div style="font-size:10px;color:var(--blue);margin-top:3px;font-weight:500">${STOCK_SECTORS[r.ticker] || DIRECT_SECTOR[r.ticker] || ''}</div>
         </div>
         <div style="text-align:right;flex-shrink:0;margin-left:8px">
@@ -15536,11 +15646,11 @@ window.addEventListener('load', () => {
     if(fr && !keepFilters){
       const inp='width:100%;box-sizing:border-box;padding:3px 6px;background:var(--bg);border:1px solid var(--border2);border-radius:4px;color:var(--text);font-size:10px;outline:none';
       const fi=(c,ph,al)=>`<td style="padding:2px 6px"><input type="text" placeholder="${ph}" value="${(F[c]||'').replace(/"/g,'&quot;')}" oninput="kidCashHistFilter('${c}',this.value)" style="${inp}${al?';text-align:right':''}"></td>`;
-      fr.innerHTML=fi('date','AAAA-MM-JJ')+fi('broker','Broker…')+fi('enfant','Enfant…')+fi('type','dépôt / retrait')+fi('amount','≥ montant',1)+fi('eur','≥ €',1)+fi('currency','EUR/CZK…')+'<td></td>';
+      fr.innerHTML=fi('date','JJ-MM-AAAA')+fi('broker','Broker…')+fi('enfant','Enfant…')+fi('type','dépôt / retrait')+fi('amount','≥ montant',1)+fi('eur','≥ €',1)+fi('currency','EUR/CZK…')+'<td></td>';
     }
     const num=s=>parseFloat(String(s).replace(',','.'));
     let rows=all.filter(d=>{
-      for(const k of ['date','broker','enfant','type','currency']) if(F[k] && !String(d[k]||'').toLowerCase().includes(F[k])) return false;
+      for(const k of ['date','broker','enfant','type','currency']) if(F[k] && !(k==='date' ? dMatch(d.date, F.date) : String(d[k]||'').toLowerCase().includes(F[k]))) return false;
       if(F.amount && !isNaN(num(F.amount)) && !(+d.amount>=num(F.amount))) return false;
       if(F.eur && !isNaN(num(F.eur)) && !(_kchEur(d)>=num(F.eur))) return false;
       return true;
@@ -15737,7 +15847,7 @@ window.addEventListener('load', () => {
               ${th('e','Enfant')}${th('nom','Nom')}${th('ticker','Ticker')}${th('c','Broker')}${th('dateAchat','Date achat')}${th('dateSell','Date vente')}${th('qty','Qté','right')}${th('pxAchat','Px achat','right')}${th('pxVente','Px vente','right')}${th('costEur','Coût €','right')}${th('saleEur','Vente €','right')}<th style="padding:8px 10px;text-align:right">Comm./frais</th><th style="padding:8px 10px;text-align:right">Taxe</th>${th('pnl','P&L €','right')}${th('pnlPct','P&L %','right')}<th style="padding:8px 10px;text-align:center">Actions</th>
             </tr>
             <tr style="background:var(--bg3)">
-              <td></td>${fin('nom','Filtrer nom')}${fin('ticker','Ticker')}${fin('broker','Broker')}${fin('dateAchat','AAAA-MM-JJ')}${fin('dateSell','AAAA-MM-JJ')}<td></td><td></td><td></td><td></td><td></td><td></td><td></td>${fin('pnl','≥ P&L','right')}<td></td><td></td>
+              <td></td>${fin('nom','Filtrer nom')}${fin('ticker','Ticker')}${fin('broker','Broker')}${fin('dateAchat','JJ-MM-AAAA')}${fin('dateSell','JJ-MM-AAAA')}<td></td><td></td><td></td><td></td><td></td><td></td><td></td>${fin('pnl','≥ P&L','right')}<td></td><td></td>
             </tr>
           </thead>
           <tbody id="kidClBody"></tbody>
@@ -15760,8 +15870,8 @@ window.addEventListener('load', () => {
       if(f.nom && !na(p.nom).includes(na(f.nom))) return false;
       if(f.ticker && !na(p.ticker).includes(na(f.ticker))) return false;
       if(f.broker && !na(p.c).includes(na(f.broker))) return false;
-      if(f.dateAchat && !String(p.dateAchat||'').includes(f.dateAchat)) return false;
-      if(f.dateSell && !String(p.dateSell||'').includes(f.dateSell)) return false;
+      if(f.dateAchat && !dMatch(p.dateAchat, f.dateAchat)) return false;
+      if(f.dateSell && !dMatch(p.dateSell, f.dateSell)) return false;
       if(f.pnl && !((+p.pnl||0)>=parseFloat(f.pnl))) return false;
       return true; });
     rows.sort((a,b2)=>{ let x=a.p[cs.col],y=b2.p[cs.col]; if(typeof x==='string'||typeof y==='string') return cs.dir*String(x==null?'':x).localeCompare(String(y==null?'':y)); if(x==null)x=cs.dir===1?Infinity:-Infinity; if(y==null)y=cs.dir===1?Infinity:-Infinity; return cs.dir*(x-y)||0; });
@@ -16014,7 +16124,7 @@ window.addEventListener('load', () => {
               <th style="padding:8px 10px;position:sticky;top:0;background:var(--bg2)"></th>
             </tr>
             <tr style="background:var(--bg3)">
-              <td></td><td></td>${fin('isin','ISIN')}${fin('nom','Filtrer nom')}${fin('t','Type…')}${fin('ticker','Ticker')}${fin('broker','Broker')}${fin('date','AAAA-MM-JJ')}${fin('devise','EUR/USD…')}
+              <td></td><td></td>${fin('isin','ISIN')}${fin('nom','Filtrer nom')}${fin('t','Type…')}${fin('ticker','Ticker')}${fin('broker','Broker')}${fin('date','JJ-MM-AAAA')}${fin('devise','EUR/USD…')}
               ${fin('qty','≥ qté ach.','right')}<td></td><td></td>${fin('coutEur','≥ coût €','right')}<td></td><td></td>${fin('qtyAct','≥ qté act.','right')}<td></td>${fin('val','≥ valeur €','right')}${fin('pnl','≥ P&L €','right')}<td></td><td></td>
             </tr>
           </thead>
@@ -16098,7 +16208,7 @@ window.addEventListener('load', () => {
       if(f.t && !na(r.t).includes(na(f.t))) return false;
       if(f.ticker && !na(r.ticker).includes(na(f.ticker))) return false;
       if(f.broker && !na(r.broker).includes(na(f.broker))) return false;
-      if(f.date && !String(r.date).includes(f.date)) return false;
+      if(f.date && !dMatch(r.date, f.date)) return false;
       if(f.devise && !na(r.devise).includes(na(f.devise))) return false;
       if(f.qty && !(r.qty!=null && r.qty>=parseFloat(f.qty))) return false;
       if(f.qtyAct && !(r.qtyAct!=null && r.qtyAct>=parseFloat(f.qtyAct))) return false;
